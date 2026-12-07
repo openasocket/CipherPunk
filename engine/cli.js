@@ -40,6 +40,7 @@ function formatHelp() {
     '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
     '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
     '  --retention-years <n>   (audit / plan) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
+    '  --timeout-ms <ms>       (audit / wire-budget / plan) Wall-clock scan time budget in milliseconds',
     '  --standalone            (plan) Force solo CipherPunk ownership across all 4 waves',
     '  --emit-flashmob         (plan) Emit optional CrewFlashMob-compatible plan.json payload',
     '  --host <host>           (probe / attest / plan --emit-flashmob) Target host or CrewFlashMob harness',
@@ -77,6 +78,7 @@ function parseArgs(argv) {
     approvedBy: null,
     ttlDays: null,
     retentionYears: null,
+    timeoutMs: null,
     catalogPath: null,
     algorithms: null,
     key: null,
@@ -110,6 +112,8 @@ function parseArgs(argv) {
       out.ttlDays = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) {
       out.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
+    } else if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) {
+      out.timeoutMs = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--catalog' || tok.startsWith('--catalog=')) {
       out.catalogPath = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (tok === '--algorithms' || tok.startsWith('--algorithms=')) {
@@ -313,10 +317,15 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       enclave,
       retentionYears: opts.retentionYears,
       writeStore: opts.writeStore,
+      ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
     });
     payload = res.summary;
   } else if (opts.command === 'wire-budget') {
-    payload = simulateWireBudget(opts.target, { algorithms: opts.algorithms, enclave });
+    payload = simulateWireBudget(opts.target, {
+      algorithms: opts.algorithms,
+      enclave,
+      ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
+    });
   } else if (opts.command === 'plan') {
     payload = generateMigrationPlan(opts.target, {
       outDir: opts.outDir,
@@ -325,6 +334,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       standalone: opts.standalone,
       emitFlashmob: opts.emitFlashmob,
       host: opts.host || 'antigravity',
+      ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
       env,
     });
   } else if (opts.command === 'probe') {

@@ -126,3 +126,54 @@ test('CLI wire-budget --json enforces <= 8 KiB compact JSON stdout cap on large 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('wire-budget resists O(N^2) ORM/SQL ReDoS on minified bundles and enforces depth/binary/long-line/timeout guardrails', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-wire-redos-'));
+  try {
+    // 1. Former O(N^2) 240KB minified JS with 15,000 `key` identifiers and no VarChar
+    const bigMinified = 'var a={' + Array.from({ length: 15000 }, (_, i) => `k_key_${i}:1`).join(',') + '};';
+    fs.writeFileSync(path.join(tmp, 'bundle.js'), bigMinified);
+    // 2. Former O(N^2) long identifier with repeated `_key` + VarChar(x) (minified single-line)
+    fs.writeFileSync(path.join(tmp, 'repeated.sql'), 'a' + '_key'.repeat(5000) + ' VarChar(x)\n');
+    // 2b. Multi-line SQL file with one giant line (> 4096 chars) + one normal column
+    fs.writeFileSync(
+      path.join(tmp, 'mixed.sql'),
+      Array.from({ length: 12 }, (_, i) => `-- comment line ${i}`).join('\n') +
+      `\nCREATE TABLE t (huge_${'x'.repeat(5000)} VARCHAR(64),\n  session_token VARCHAR(128));\n`
+    );
+    // 3. Binary file disguised as .sql + .min.js
+    fs.writeFileSync(path.join(tmp, 'bin.sql'), Buffer.from([0x53, 0x51, 0x00, 0x01]));
+    fs.writeFileSync(path.join(tmp, 'vendor.min.js'), 'publicKey String @db.VarChar(64)\n');
+    // 4. Deep directory exceeding maxDepth
+    let deep = tmp;
+    for (let d = 0; d < 6; d += 1) {
+      deep = path.join(deep, `n${d}`);
+      fs.mkdirSync(deep);
+    }
+    fs.writeFileSync(path.join(deep, 'deep.sql'), 'CREATE TABLE t (deep_pubkey VARCHAR(64));\n');
+    // 5. Real schema file that MUST still be caught
+    fs.writeFileSync(path.join(tmp, 'real.prisma'), 'model K { user_pubkey String @db.VarChar(255) }\n');
+
+    const t0 = performance.now();
+    const res = simulateWireBudget(tmp, { maxDepth: 3, maxDurationMs: 5000 });
+    const dt = performance.now() - t0;
+
+    assert.ok(dt < 150, `Expected fast linear wire-budget scan (< 150ms), got ${dt.toFixed(1)}ms`);
+    assert.equal(res.columnsChecked, 2);
+    assert.ok(res.columnOverflows.some((c) => c.column === 'user_pubkey'));
+    assert.ok(res.columnOverflows.some((c) => c.column === 'session_token'));
+    assert.equal(res.columnOverflows.some((c) => c.column === 'deep_pubkey'), false);
+    assert.ok(Array.isArray(res.limitsHit));
+    assert.ok(res.limitsHit.includes('maxDepth'));
+    assert.ok(res.limitsHit.some((s) => s.startsWith('skippedMinifiedFiles:')));
+    assert.ok(res.limitsHit.some((s) => s.startsWith('skippedLongLines:')));
+    assert.ok(res.limitsHit.some((s) => s.startsWith('skippedBinaryFiles:')));
+
+    // CLI --timeout-ms flag passes through cleanly
+    const cliRes = await runCli(['wire-budget', tmp, '--timeout-ms', '5000', '--json']);
+    assert.equal(cliRes.exitCode, 0);
+    assert.ok(Buffer.byteLength(cliRes.text, 'utf8') <= MAX_STDOUT_JSON_BYTES);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

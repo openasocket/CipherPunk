@@ -114,3 +114,41 @@ test('--emit-flashmob payload achieves 100% schema parity with CrewFlashMob/lib/
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('cipherpunk-plan resists ReDoS/minified/large-file stalls and shares unified timeout budget across scan + wire-budget', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-plan-redos-'));
+  try {
+    // 1. Former O(2^60) exponential ReDoS line (regex literal with apostrophe + 60 backslashes)
+    fs.writeFileSync(
+      path.join(tmp, 'detector.ts'),
+      `export const re = /\\b(here'?s${'\\s+word'.repeat(60)})\\b/i;\n`
+    );
+    // 2. Former O(N^3) CP-CLS-006 + O(N^2) wire-budget minified bundle
+    fs.writeFileSync(
+      path.join(tmp, 'bundle.js'),
+      'var a={' + Array.from({ length: 15000 }, (_, i) => `k_key_${i}:1`).join(',') + '};'
+    );
+    fs.writeFileSync(
+      path.join(tmp, 'jwt_stress.js'),
+      'algorithms:['.repeat(1200) + 'RS256,'.repeat(1200) + '\n'
+    );
+    // 3. Real crypto finding + DB overflow that must still show up in the plan
+    fs.writeFileSync(path.join(tmp, 'legacy.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    fs.writeFileSync(path.join(tmp, 'schema.sql'), 'CREATE TABLE keys (user_pubkey VARCHAR(128));\n');
+
+    const t0 = performance.now();
+    const res = await runCli(['plan', tmp, '--standalone', '--timeout-ms', '5000', '--json']);
+    const dt = performance.now() - t0;
+
+    assert.equal(res.exitCode, 0);
+    assert.ok(dt < 300, `Expected fast linear plan execution (< 300ms), got ${dt.toFixed(1)}ms`);
+    assert.ok(Buffer.byteLength(res.text, 'utf8') <= MAX_STDOUT_JSON_BYTES);
+    const parsed = JSON.parse(res.text);
+    assert.equal(parsed.counts.classical, 1);
+    assert.equal(parsed.waves.length, 5);
+    assert.ok(Array.isArray(parsed.limitsHit));
+    assert.ok(parsed.limitsHit.some((s) => s.startsWith('audit:skippedMinifiedFiles:')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

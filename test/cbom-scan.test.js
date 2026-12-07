@@ -287,3 +287,93 @@ test('cbom-scan degrades Mosca HNDL gracefully without sibling ledgers and honor
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('cbom-scan resists exponential/cubic ReDoS, skips binary/minified/lockfiles, and enforces runaway/recursion guardrails', async () => {
+  const { scanFileContent, stripQuotedStrings } = require('../engine/cbom-scan');
+  const { canonicalJsonStringify, findSensitiveMatch } = require('../lib/censor');
+  const { assertJsonDepth } = require('../lib/fs-safe');
+
+  // 1. Former O(2^K) exponential ReDoS in quote stripping (unclosed quote + 60 backslashes)
+  const expLine = `/\\b(here'?s${'\\s+word'.repeat(60)})\\b/i === expectedHmac`;
+  const tExp = performance.now();
+  const stripped = stripQuotedStrings(expLine);
+  const expHits = scanFileContent('regex.ts', expLine);
+  const expMs = performance.now() - tExp;
+  assert.ok(expMs < 100, `Expected linear-time quote stripping (< 100ms), got ${expMs.toFixed(1)}ms`);
+  assert.ok(stripped.includes('expectedHmac'));
+  assert.ok(expHits.some((f) => f.ruleId === 'CP-CLS-004'));
+
+  // 2. Former O(N^3) CP-CLS-006 nested bracket ReDoS + O(N^2) CP-CLS-002 encrypt( ReDoS
+  const tRedos = performance.now();
+  scanFileContent('jwt.js', 'algorithms:['.repeat(1500) + 'RS256,'.repeat(1500));
+  scanFileContent('enc.js', 'encrypt('.repeat(5000) + 'x');
+  const redosMs = performance.now() - tRedos;
+  assert.ok(redosMs < 100, `Expected linear-time rule scanning (< 100ms), got ${redosMs.toFixed(1)}ms`);
+
+  // 3. Former O(N^2) censor (local-path/email/internal-host), guard, migration-planner, and recursion/cycle guards
+  const { checkShellCommand } = require('../hooks/guard');
+  const { sanitizeSlug } = require('../engine/migration-planner');
+  const tSlash = performance.now();
+  assert.equal(findSensitiveMatch('/'.repeat(60000) + 'x'), null);
+  assert.equal(findSensitiveMatch('a-'.repeat(15000) + '!'), null);
+  assert.equal(findSensitiveMatch('a.'.repeat(15000) + '!'), null);
+  assert.equal(findSensitiveMatch('user@example.com')?.kind, 'email');
+  assert.equal(findSensitiveMatch('db.prod.internal')?.kind, 'internal-host');
+  assert.equal(sanitizeSlug('ab' + '-'.repeat(20000) + '!'), 'ab');
+  assert.equal(checkShellCommand('sed a '.repeat(3000) + '!', process.cwd(), process.env, false), null);
+  assert.equal(checkShellCommand('perl a '.repeat(3000) + '!', process.cwd(), process.env, false), null);
+  assert.equal(checkShellCommand('dd a '.repeat(3000) + '!', process.cwd(), process.env, false), null);
+  assert.equal(checkShellCommand('node -e "' + 'open(a '.repeat(2000) + '"', process.cwd(), process.env, false), null);
+  assert.match(checkShellCommand('sed -i "s/a/b/" .neckbeard.json', process.cwd(), process.env, false) || '', /Refusing in-place/);
+  assert.match(checkShellCommand('python3 -c "open(\'.neckbeard.json\', \'w\')"', process.cwd(), process.env, false) || '', /Refusing inline script/);
+  assert.ok(performance.now() - tSlash < 200, 'Expected linear-time censor/guard/slugify checks');
+
+  const cyclic = { a: 1 };
+  cyclic.self = cyclic;
+  assert.throws(() => canonicalJsonStringify(cyclic), /Circular reference/);
+  assert.throws(() => assertJsonDepth(cyclic), /Circular reference/);
+
+  // 4. Repository runaway controls: minified bundles, lockfiles, binary files, long lines, maxDepth, maxTotalBytes
+  const tmp = makeTempDir('cp-runaway-');
+  try {
+    // Legit finding that MUST still be caught
+    fs.writeFileSync(path.join(tmp, 'real.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    // Minified & lockfiles that MUST be skipped
+    fs.writeFileSync(path.join(tmp, 'app.min.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    fs.writeFileSync(path.join(tmp, 'package-lock.json'), JSON.stringify({ note: 'aes-256-ecb' }));
+    fs.writeFileSync(path.join(tmp, 'generated.js'), 'var x="' + 'a'.repeat(20000) + '";');
+    // Binary file disguised as .js (contains NUL byte)
+    fs.writeFileSync(path.join(tmp, 'blob.js'), Buffer.from([0x2f, 0x2f, 0x00, 0x01, 0x02, 0x03]));
+    // Normal file with one giant line (> 4096 chars) + one normal finding line
+    fs.writeFileSync(
+      path.join(tmp, 'mixed.js'),
+      `const huge = "${'x'.repeat(5000)}";\nconst h = crypto.createHash('md5').update(pw).digest('hex');\n`
+    );
+    // Deep nested directory exceeding maxDepth=4
+    let deep = tmp;
+    for (let d = 0; d < 7; d += 1) {
+      deep = path.join(deep, `d${d}`);
+      fs.mkdirSync(deep);
+    }
+    fs.writeFileSync(path.join(deep, 'too_deep.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+
+    const res = scanRepository(tmp, { maxDepth: 4, maxDurationMs: 5000 });
+    assert.ok(res.findings.some((f) => f.file === 'real.js' && f.ruleId === 'CP-CLS-001'));
+    assert.ok(res.findings.some((f) => f.file === 'mixed.js' && f.ruleId === 'CP-CLS-005'));
+    assert.equal(res.findings.some((f) => f.file === 'app.min.js'), false);
+    assert.equal(res.findings.some((f) => f.file === 'package-lock.json'), false);
+    assert.equal(res.findings.some((f) => f.file.endsWith('too_deep.js')), false);
+    assert.ok(Array.isArray(res.summary.limitsHit));
+    assert.ok(res.summary.limitsHit.includes('maxDepth'));
+    assert.ok(res.summary.limitsHit.some((s) => s.startsWith('skippedMinifiedFiles:')));
+    assert.ok(res.summary.limitsHit.some((s) => s.startsWith('skippedLongLines:')));
+    assert.ok(res.summary.limitsHit.some((s) => s.startsWith('skippedBinaryFiles:')));
+
+    // CLI --timeout-ms flag passes through cleanly
+    const cliRes = await runCli(['audit', tmp, '--timeout-ms', '5000', '--json']);
+    assert.equal(cliRes.exitCode, 0);
+    assert.ok(Buffer.byteLength(cliRes.text, 'utf8') <= MAX_STDOUT_JSON_BYTES);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

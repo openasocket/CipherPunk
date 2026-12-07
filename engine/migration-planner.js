@@ -32,7 +32,8 @@ function sanitizeSlug(raw, fallback = 'pqc-migration') {
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^-+/, '')
+    .replace(/(?<!-)-+$/, '')
     .slice(0, 44);
   if (cleaned.length >= 2 && /^[a-z][a-z0-9-]*[a-z0-9]$/.test(cleaned)) {
     return cleaned;
@@ -236,11 +237,33 @@ function buildFlashmobRequest(options = {}) {
 }
 
 function generateMigrationPlan(targetDir = '.', options = {}) {
+  const startMs = Date.now();
+  const totalBudgetMs = Number.isFinite(Number(options.maxDurationMs)) && Number(options.maxDurationMs) > 0
+    ? Number(options.maxDurationMs)
+    : 30000;
+  const deadlineMs = startMs + totalBudgetMs;
+
+  const auditBudgetMs = Math.max(1, Math.min(totalBudgetMs, Math.floor(totalBudgetMs * 0.75) || totalBudgetMs));
   const auditResult = options.auditResult || scanRepository(targetDir, {
     enclave: options.enclave,
     retentionYears: options.retentionYears,
+    maxDurationMs: auditBudgetMs,
+    ...(options.maxFiles ? { maxFiles: options.maxFiles } : {}),
+    ...(options.maxDepth ? { maxDepth: options.maxDepth } : {}),
+    ...(options.maxTotalBytes ? { maxTotalBytes: options.maxTotalBytes } : {}),
   });
-  const wireBudget = options.wireBudget || simulateWireBudget(targetDir, { enclave: options.enclave });
+
+  const remainingMs = Math.max(1, deadlineMs - Date.now());
+  const wireBudget = options.wireBudget || simulateWireBudget(
+    Date.now() < deadlineMs ? targetDir : null,
+    {
+      enclave: options.enclave,
+      maxDurationMs: remainingMs,
+      ...(options.maxFiles ? { maxFiles: options.maxFiles } : {}),
+      ...(options.maxDepth ? { maxDepth: options.maxDepth } : {}),
+      ...(options.maxTotalBytes ? { maxTotalBytes: options.maxTotalBytes } : {}),
+    }
+  );
   const ensemble = options.standalone === true
     ? { isEnsemble: false, installedPeers: ['cipherpunk'] }
     : detectCrewEnsemble('cipherpunk', path.resolve(targetDir || '.'), options.env || process.env);
@@ -251,6 +274,11 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
 
   const waves = buildMigrationWaves(auditResult, wireBudget, { standalone, installedPeers });
   const flashmob = options.emitFlashmob ? buildFlashmobRequest(options) : null;
+  const limitsHit = [
+    ...(Array.isArray(auditResult.summary && auditResult.summary.limitsHit) ? auditResult.summary.limitsHit.map((s) => `audit:${s}`) : []),
+    ...(Array.isArray(wireBudget.limitsHit) ? wireBudget.limitsHit.map((s) => `wire:${s}`) : []),
+    ...(Date.now() >= deadlineMs ? ['plan:timeout'] : []),
+  ];
 
   const artifacts = {};
   if (options.outDir) {
@@ -286,6 +314,8 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     counts: auditResult.summary.counts,
     waves,
     ...(flashmob ? { flashmob } : {}),
+    ...(limitsHit.length > 0 ? { limitsHit } : {}),
+    ...(auditResult.summary.truncated || wireBudget.truncated ? { truncated: true } : {}),
     artifacts,
   };
 

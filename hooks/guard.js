@@ -309,7 +309,12 @@ function checkShellCommand(command, cwd = process.cwd(), env = process.env, read
 
     // 2. In-place editors, symlinks, dd of=, sponge, and inline script writers targeting protected stores
     const protectedHit = mentionsProtectedStore(sub, siblingStoresLower);
-    if (/\bsed\b[^|;\n]*(?:\s-[a-zA-Z]*i|--in-place\b)/.test(sub) || /\bperl\b[^|;\n]*\s-[a-zA-Z]*i/.test(sub)) {
+    const sedIdx = sub.search(/\bsed\b/);
+    const perlIdx = sub.search(/\bperl\b/);
+    if (
+      (sedIdx >= 0 && /(?:\s-[a-zA-Z]*i|--in-place\b)/.test(sub.slice(sedIdx))) ||
+      (perlIdx >= 0 && /\s-[a-zA-Z]*i/.test(sub.slice(perlIdx)))
+    ) {
       if (protectedHit) {
         return `[CIPHERPUNK-CRYPTO] Refusing in-place shell edit targeting protected store "${protectedHit}".`;
       }
@@ -317,7 +322,8 @@ function checkShellCommand(command, cwd = process.cwd(), env = process.env, read
         return '[CIPHERPUNK-CRYPTO] /cipherpunk-audit and /cipherpunk-verify block in-place shell edits.';
       }
     }
-    if (/\b(?:ln|sponge)\b/.test(sub) || /\bdd\s+[^|;\n]*\bof=/.test(sub)) {
+    const ddIdx = sub.search(/\bdd\s/);
+    if (/\b(?:ln|sponge)\b/.test(sub) || (ddIdx >= 0 && /\bof=/.test(sub.slice(ddIdx)))) {
       if (protectedHit) {
         return `[CIPHERPUNK-CRYPTO] Refusing shell mutation targeting protected store "${protectedHit}".`;
       }
@@ -325,9 +331,20 @@ function checkShellCommand(command, cwd = process.cwd(), env = process.env, read
         return '[CIPHERPUNK-CRYPTO] /cipherpunk-audit and /cipherpunk-verify block shell file mutations.';
       }
     }
+    const hasInlineWriteOpen = (() => {
+      const lower = sub.toLowerCase();
+      let pos = 0;
+      while ((pos = lower.indexOf('open(', pos)) !== -1) {
+        const closeIdx = lower.indexOf(')', pos + 5);
+        const end = closeIdx === -1 ? Math.min(lower.length, pos + 261) : Math.min(closeIdx, pos + 261);
+        if (/['"][wa+]/.test(lower.slice(pos + 5, end))) return true;
+        pos = closeIdx === -1 ? end : closeIdx + 1;
+      }
+      return false;
+    })();
     if (
       /\b(?:node\s+(?:-e|--eval)\b|python3?\s+-c\b|ruby\s+-e\b|perl\s+-e\b)/.test(sub) &&
-      /(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|copyFile(?:Sync)?|cpSync|truncate(?:Sync)?|open\([^)]*['"][wa+]|fs\.(?:rm|unlink|rename|chmod|mkdir)(?:Sync)?|os\.(?:remove|unlink|rename|chmod)|pathlib\b|shutil\b|write_text\b|write_bytes\b)/i.test(sub)
+      (hasInlineWriteOpen || /(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|copyFile(?:Sync)?|cpSync|truncate(?:Sync)?|fs\.(?:rm|unlink|rename|chmod|mkdir)(?:Sync)?|os\.(?:remove|unlink|rename|chmod)|pathlib\b|shutil\b|write_text\b|write_bytes\b)/i.test(sub))
     ) {
       if (protectedHit) {
         return `[CIPHERPUNK-CRYPTO] Refusing inline script file mutation targeting protected store "${protectedHit}".`;
