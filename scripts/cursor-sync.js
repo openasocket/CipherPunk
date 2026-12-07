@@ -118,7 +118,13 @@ function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = pr
 
   copyTreeSafe(rootDir, pluginDest, {
     items: syncItems,
-    filter: (p) => path.basename(p) !== '.DS_Store',
+    filter: (p) => {
+      if (path.basename(p) === '.DS_Store') return false;
+      const rel = path.relative(path.resolve(rootDir), p).split(path.sep).join('/');
+      if (rel === '.github/workflows' || rel.startsWith('.github/workflows/')) return false;
+      if (rel.startsWith('assets/') && /\.(?:png|ico)$/i.test(rel)) return false;
+      return true;
+    },
     label: 'cursor plugin dir',
     stopDir: cursorRoot,
   });

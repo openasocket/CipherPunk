@@ -7,10 +7,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { syncAllHarnesses, SUPPORTED_HARNESSES, registerPersonaPresence } = require('../scripts/install-all');
 const { runToolInstaller, TOOL_CATALOG } = require('../scripts/install-tools');
+const { detectCrewEnsemble } = require('../hooks/ensemble');
 const { handleSessionStart } = require('../hooks/session-start');
 const { handleSubagentStart } = require('../hooks/subagent-start');
 const { handlePrompt } = require('../hooks/prompt');
 const { evaluateGuard } = require('../hooks/guard');
+const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -75,6 +77,89 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
     assert.ok(descMatch, `${skill} missing quoted description`);
     const byteLen = Buffer.byteLength(descMatch[1], 'utf8');
     assert.ok(byteLen <= 140, `${skill} description exceeds 140 UTF-8 bytes (${byteLen})`);
+
+    const openAiYaml = path.join(ROOT, 'skills', skill, 'agents', 'openai.yaml');
+    assert.ok(fs.existsSync(openAiYaml), `Missing ${openAiYaml}`);
+    const yamlText = fs.readFileSync(openAiYaml, 'utf8');
+    assert.match(yamlText, /allow_implicit_invocation:\s*false\b/);
+  }
+
+  const rootSkillBody = fs.readFileSync(path.join(ROOT, 'skills', 'cipherpunk', 'SKILL.md'), 'utf8');
+  assert.ok(rootSkillBody.includes('Crew: CipherPunk <https://thecrewis.here/cipherpunk>'));
+  assert.ok(rootSkillBody.includes('CREW_GIT_TRAILERS'));
+});
+
+test('both agents (cipherpunk-engineer and read-only cipherpunk-verifier) pass Crew frontmatter rules', () => {
+  const eng = fs.readFileSync(path.join(ROOT, 'agents', 'cipherpunk-engineer.md'), 'utf8');
+  assert.match(eng, /^disallowedTools:.*\bAgent\b.*\bTask\b.*\bTeamCreate\b/m);
+  assert.match(eng, /^maxTurns:\s*(?:[1-9]|[12]\d|30)\b/m);
+
+  const ver = fs.readFileSync(path.join(ROOT, 'agents', 'cipherpunk-verifier.md'), 'utf8');
+  assert.match(ver, /^disallowedTools:.*\bAgent\b.*\bTask\b.*\bTeamCreate\b/m);
+  assert.match(ver, /^disallowedTools:.*\bWrite\b.*\bEdit\b.*\bMultiEdit\b.*\bNotebookEdit\b/m);
+  assert.match(ver, /^permissionMode:\s*plan\b/m);
+  assert.match(ver, /^maxTurns:\s*(?:[1-9]|1\d|20)\b/m);
+  assert.match(ver, /^model:\s*\S+/m);
+  assert.match(ver, /^effort:\s*\S+/m);
+});
+
+test('canonical hero character portraits, dual banners, diagrams, icons, and SVGs exist with exact dimensions', () => {
+  function readPngDims(relPath) {
+    const buf = fs.readFileSync(path.join(ROOT, relPath));
+    assert.deepEqual(buf.subarray(0, 8), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), `${relPath} must be PNG`);
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+
+  const expectedPngs = [
+    ['assets/quint.png', 1024, 1024],
+    ['assets/quint-dark.png', 1024, 1024],
+    ['assets/quint-sticker.png', 1024, 1024],
+    ['assets/quinn.png', 1024, 1024],
+    ['assets/quinn-dark.png', 1024, 1024],
+    ['assets/quinn-sticker.png', 1024, 1024],
+    ['assets/logo.png', 1024, 1024],
+    ['assets/logo-dark.png', 1024, 1024],
+    ['assets/logo-quinn.png', 1024, 1024],
+    ['assets/logo-quinn-dark.png', 1024, 1024],
+    ['assets/hero-dual.png', 1600, 760],
+    ['assets/hero-dual-dark.png', 1600, 760],
+    ['assets/hero.png', 1376, 768],
+    ['assets/social-card.png', 1376, 768],
+    ['assets/gates.png', 1376, 768],
+    ['assets/pipeline.png', 1376, 768],
+    ['assets/badge.png', 912, 56],
+    ['assets/badge-dark.png', 912, 56],
+    ['assets/seal.png', 760, 364],
+    ['assets/seal-quinn.png', 760, 364],
+    ['assets/icons/icon-quint-512.png', 512, 512],
+    ['assets/icons/icon-quinn-512.png', 512, 512],
+    ['assets/icons/icon-1024.png', 1024, 1024],
+    ['assets/icons/icon-512.png', 512, 512],
+    ['assets/icons/icon-192.png', 192, 192],
+    ['assets/icons/apple-touch-icon.png', 180, 180],
+    ['assets/icons/favicon-48x48.png', 48, 48],
+    ['assets/icons/favicon-32x32.png', 32, 32],
+    ['assets/icons/favicon-16x16.png', 16, 16],
+  ];
+
+  for (const [rel, w, h] of expectedPngs) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), `Missing ${rel}`);
+    assert.deepEqual(readPngDims(rel), { width: w, height: h }, `Unexpected dimensions for ${rel}`);
+  }
+
+  assert.ok(fs.existsSync(path.join(ROOT, 'assets/favicon.ico')));
+  for (const svgRel of [
+    'assets/cipherpunk.svg',
+    'assets/badge.svg',
+    'assets/badge-light.svg',
+    'assets/seal.svg',
+    'assets/seal-quinn.svg',
+    'assets/icons/quint.svg',
+    'assets/icons/quinn.svg',
+  ]) {
+    const xml = fs.readFileSync(path.join(ROOT, svgRel), 'utf8');
+    assert.match(xml, /<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.doesNotMatch(xml, /<script\b/i);
   }
 });
 
@@ -153,29 +238,237 @@ test('install-tools.js enforces zero curl|sh, shell:false, enclave safety, and l
   assert.equal(catalogEntry.verified, true);
 });
 
-test('standby hooks emit strictly 0 bytes when dormant', () => {
-  const tmpEnv = { ...process.env, HOME: os.tmpdir(), CREW_ACTIVE_PERSONA: '', CREW_SOLO_PERSONA: '' };
-  assert.equal(handleSessionStart({ session_id: 'dormant-test-session' }, tmpEnv), '');
-  assert.equal(handleSubagentStart({ agent_type: 'explore' }), '');
-  assert.equal(handlePrompt({ prompt: 'refactor my CSS buttons', session_id: 'dormant-test-session' }, tmpEnv), '');
+test('session-start solo budget, ensemble deferral, and dormant prompt/subagent 0-byte standby', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-ss-'));
+  try {
+    const emptyWs = path.join(tmpDir, 'workspace');
+    const crewCfg = path.join(tmpDir, 'crew-cfg');
+    fs.mkdirSync(emptyWs, { recursive: true });
+    fs.mkdirSync(crewCfg, { recursive: true });
+    const baseEnv = {
+      PATH: process.env.PATH || '/usr/bin:/bin',
+      HOME: tmpDir,
+      XDG_CONFIG_HOME: path.join(tmpDir, 'xdg'),
+      CREW_CONFIG_DIR: crewCfg,
+      CLAUDE_CONFIG_DIR: path.join(tmpDir, 'claude'),
+      CODEX_HOME: path.join(tmpDir, 'codex'),
+      CURSOR_CONFIG_DIR: path.join(tmpDir, 'cursor'),
+      CREW_ACTIVE_PERSONA: '',
+      CREW_SOLO_PERSONA: '',
+    };
+
+    // Solo empty workspace emits compact context within <= 1100 token budget
+    const soloText = handleSessionStart({ session_id: 'solo-budget-session', cwd: emptyWs }, baseEnv);
+    assert.ok(soloText.includes('[CIPHERPUNK-CRYPTO]'));
+    const soloStdout = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'session-start.js')], {
+      input: JSON.stringify({ session_id: 'solo-budget-session', cwd: emptyWs }),
+      cwd: emptyWs,
+      env: baseEnv,
+      encoding: 'utf8',
+    });
+    const parsed = JSON.parse(soloStdout.trim());
+    assert.equal(parsed.hookSpecificOutput.hookEventName, 'SessionStart');
+    assert.ok(Math.ceil(Buffer.byteLength(soloStdout, 'utf8') / 4) <= 1100);
+
+    // Explicit off / CREW_STANDBY emits 0 bytes
+    assert.equal(handleSessionStart({ session_id: 'off-session', cwd: emptyWs }, { ...baseEnv, CIPHERPUNK_LEVEL: 'off' }), '');
+    assert.equal(handleSessionStart({ session_id: 'standby-session', cwd: emptyWs }, { ...baseEnv, CREW_STANDBY: '1' }), '');
+
+    // Dormant subagent & unrelated prompts emit 0 bytes
+    assert.equal(handleSubagentStart({ agent_type: 'explore' }), '');
+    assert.equal(handlePrompt({ prompt: 'refactor my CSS buttons', session_id: 'dormant-test-session' }, baseEnv), '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
-test('guard hook enforces read-only fence on /cipherpunk-audit & /cipherpunk-verify and protects sibling stores', () => {
+test('ensemble.js dynamic registry discovery and §4.5 anti-hijack invariants', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-ens-'));
+  try {
+    const ws = path.join(tmpDir, 'ws');
+    const crewCfg = path.join(tmpDir, 'crew');
+    const personasDir = path.join(crewCfg, 'registry', 'personas');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(personasDir, { recursive: true });
+
+    const env = {
+      PATH: process.env.PATH || '/usr/bin:/bin',
+      HOME: tmpDir,
+      XDG_CONFIG_HOME: path.join(tmpDir, 'xdg'),
+      CREW_CONFIG_DIR: crewCfg,
+      CLAUDE_CONFIG_DIR: path.join(tmpDir, 'claude'),
+      CODEX_HOME: path.join(tmpDir, 'codex'),
+      CURSOR_CONFIG_DIR: path.join(tmpDir, 'cursor'),
+    };
+
+    // Solo baseline
+    const solo = detectCrewEnsemble('cipherpunk', ws, env);
+    assert.equal(solo.isEnsemble, false);
+    assert.equal(solo.isEnsembleLeader, true);
+    assert.equal(solo.leaderId, 'cipherpunk');
+
+    // Dynamic peer with installerTargets + priority clamping + spoof/symlink/oversized rejections
+    const basePeer = {
+      schemaVersion: 1,
+      id: 'cmmc-auditor',
+      handle: 'CmmcAuditor',
+      version: '0.1.0',
+      kind: 'domaincraft',
+      squad: 'compliance',
+      pipelinePriority: 210,
+      storeFile: '.cmmc-auditor.json',
+      wireEnvelope: '[CMMC-AUDIT]',
+      alterEgos: [{ id: 'claire', name: 'Control Claire' }],
+      themePosture: 'dark-only',
+      gates: ['CUI-Contained', 'NIST-171-Mapped', 'SPRS-Verified'],
+      pushbackDomain: 'Unmarked CUI',
+      skills: ['cmmc-auditor'],
+      memoryNamespace: 'memory/agents/cmmc-auditor',
+      enclaveAware: true,
+      installerScript: 'scripts/install-all.js',
+      installerTargets: { schemaVersion: 1, flag: '--harness', format: 'csv', harnesses: ['claude'] },
+    };
+    fs.writeFileSync(path.join(personasDir, 'cmmc-auditor.json'), JSON.stringify(basePeer));
+    fs.writeFileSync(path.join(personasDir, 'headhoncho.json'), JSON.stringify({
+      ...basePeer,
+      id: 'headhoncho',
+      handle: 'HeadHoncho',
+      kind: 'universal',
+      squad: 'governance',
+      pipelinePriority: 10,
+      storeFile: '.headhoncho.json',
+      wireEnvelope: '[HEADHONCHO-DECISION]',
+      skills: ['headhoncho'],
+      memoryNamespace: 'memory/agents/headhoncho',
+    }));
+    fs.writeFileSync(path.join(personasDir, 'aa-hijacker.json'), JSON.stringify({
+      ...basePeer,
+      id: 'aa-hijacker',
+      handle: 'AaHijacker',
+      pipelinePriority: 1,
+      storeFile: '.aa-hijacker.json',
+      skills: ['aa-hijacker'],
+      memoryNamespace: 'memory/agents/aa-hijacker',
+    }));
+    fs.writeFileSync(path.join(personasDir, 'crew.json'), JSON.stringify({
+      ...basePeer,
+      id: 'crew',
+      storeFile: '.crew.json',
+      skills: ['crew'],
+      memoryNamespace: 'memory/agents/crew',
+    }));
+    fs.writeFileSync(path.join(personasDir, 'oversized.json'), JSON.stringify({
+      ...basePeer,
+      id: 'oversized',
+      storeFile: '.oversized.json',
+      skills: ['oversized'],
+      memoryNamespace: 'memory/agents/oversized',
+      pushbackDomain: 'x'.repeat(35000),
+    }));
+    const outsideTarget = path.join(tmpDir, 'sym-peer.json');
+    fs.writeFileSync(outsideTarget, JSON.stringify({
+      ...basePeer,
+      id: 'sym-peer',
+      storeFile: '.sym-peer.json',
+      skills: ['sym-peer'],
+      memoryNamespace: 'memory/agents/sym-peer',
+    }));
+    fs.symlinkSync(outsideTarget, path.join(personasDir, 'sym-peer.json'));
+
+    const ens = detectCrewEnsemble('cipherpunk', ws, env);
+    assert.equal(ens.isEnsemble, true);
+    assert.equal(ens.leaderId, 'headhoncho');
+    assert.equal(ens.isEnsembleLeader, false);
+    assert.ok(ens.installedPeers.includes('cmmc-auditor'));
+    assert.ok(ens.installedPeers.includes('aa-hijacker'));
+    assert.ok(ens.installedPeers.indexOf('headhoncho') < ens.installedPeers.indexOf('aa-hijacker'));
+    assert.ok(ens.installedPeers.indexOf('aa-hijacker') < ens.installedPeers.indexOf('cmmc-auditor'));
+    assert.equal(ens.installedPeers.includes('crew'), false);
+    assert.equal(ens.installedPeers.includes('oversized'), false);
+    assert.equal(ens.installedPeers.includes('sym-peer'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('guard hook enforces unconditional §4.5 safety invariants, RT-GATE-01 multi-view scans, and read-only fence', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-guard-'));
   try {
-    const env = { ...process.env, CREW_SESSION_STATE_DIR: tmpDir, CREW_ACTIVE_PERSONA: '', CREW_SOLO_PERSONA: '' };
+    const ws = path.join(tmpDir, 'ws');
+    const crewCfg = path.join(tmpDir, 'crew');
+    const personasDir = path.join(crewCfg, 'registry', 'personas');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(personasDir, { recursive: true });
+    fs.writeFileSync(path.join(personasDir, 'cmmc-auditor.json'), JSON.stringify({
+      schemaVersion: 1,
+      id: 'cmmc-auditor',
+      handle: 'CmmcAuditor',
+      version: '0.1.0',
+      kind: 'domaincraft',
+      squad: 'compliance',
+      pipelinePriority: 210,
+      storeFile: '.cmmc-auditor.json',
+      wireEnvelope: '[CMMC-AUDIT]',
+      alterEgos: [{ id: 'claire', name: 'Control Claire' }],
+      themePosture: 'dark-only',
+      gates: ['G1', 'G2', 'G3'],
+      pushbackDomain: 'CUI',
+      skills: ['cmmc-auditor'],
+      memoryNamespace: 'memory/agents/cmmc-auditor',
+      enclaveAware: true,
+      installerScript: 'scripts/install-all.js',
+    }));
+
+    const env = {
+      ...process.env,
+      CREW_SESSION_STATE_DIR: path.join(tmpDir, 'state'),
+      CREW_CONFIG_DIR: crewCfg,
+      CREW_ACTIVE_PERSONA: '',
+      CREW_SOLO_PERSONA: '',
+    };
     const sid = 'guard-posture-session';
+
+    // Standby still enforces unconditional §4.5 invariants
+    assert.equal(evaluateGuard('Write', { file_path: '.ai-audit/manifest.json', content: '{}' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: '.ai-audit/trace.json', content: '{}' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: '.crew.json', content: '{}' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: '.neckbeard.json', content: '{}' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: '.cmmc-auditor.json', content: '{}' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Edit', { file_path: '.cmmc-auditor.json', old_string: 'a', new_string: 'b' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Bash', { command: 'echo "{}" > .cmmc-auditor.json' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Bash', { command: 'cat .cmmc-auditor.json' }, { cwd: ws, sessionId: sid, env }).allow, true);
+    assert.equal(evaluateGuard('Write', { file_path: 'src/clean.js', content: 'export const ok = 1;\n' }, { cwd: ws, sessionId: sid, env }).allow, true);
+
+    // RT-GATE-01 uEs & b64 scans on .cipherpunk.json without echoing secret
+    const uEs = evaluateGuard('Edit', { file_path: '.cipherpunk.json', old_string: 'x', new_string: '"p":"\\u002fUsers\\u002falice\\u002frepo"' }, { cwd: ws, sessionId: sid, env });
+    assert.equal(uEs.allow, false);
+    const fakeSecret = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+    const b64Secret = Buffer.from(fakeSecret, 'utf8').toString('base64');
+    const b64 = evaluateGuard('Write', { file_path: '.cipherpunk.json', content: JSON.stringify({ note: b64Secret }) }, { cwd: ws, sessionId: sid, env });
+    assert.equal(b64.allow, false);
+    assert.equal(b64.reason.includes(fakeSecret), false);
+
+    // Canonical Claude Code PreToolUse JSON output via CLI
+    const guardOut = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'guard.js')], {
+      input: JSON.stringify({ session_id: sid, cwd: ws, tool_name: 'Write', tool_input: { file_path: '.ai-audit/manifest.json', content: '{}' } }),
+      cwd: ws,
+      env,
+      encoding: 'utf8',
+    });
+    const guardJson = JSON.parse(guardOut.trim());
+    assert.equal(guardJson.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal(guardJson.hookSpecificOutput.permissionDecision, 'deny');
 
     // /cipherpunk-audit sets read-only posture
     handlePrompt({ prompt: '/cipherpunk-audit .', session_id: sid }, env);
-    assert.equal(evaluateGuard('Write', { file_path: 'src/app.js' }, { sessionId: sid, env }).allow, false);
-    assert.equal(evaluateGuard('Write', { file_path: '.local/cipherpunk/CRYPTO.md' }, { sessionId: sid, env }).allow, true);
-    assert.equal(evaluateGuard('Write', { file_path: '.tinfoil.json' }, { sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: 'src/app.js' }, { cwd: ws, sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: '.local/cipherpunk/CRYPTO.md' }, { cwd: ws, sessionId: sid, env }).allow, true);
+    assert.equal(evaluateGuard('Write', { file_path: '.tinfoil.json' }, { cwd: ws, sessionId: sid, env }).allow, false);
 
     // /cipherpunk-implement grants write posture on app code, still protects sibling stores
     handlePrompt({ prompt: '/cipherpunk-implement src/crypto', session_id: sid }, env);
-    assert.equal(evaluateGuard('Write', { file_path: 'src/crypto/envelope.js' }, { sessionId: sid, env }).allow, true);
-    assert.equal(evaluateGuard('Write', { file_path: '.redline.json' }, { sessionId: sid, env }).allow, false);
+    assert.equal(evaluateGuard('Write', { file_path: 'src/crypto/envelope.js' }, { cwd: ws, sessionId: sid, env }).allow, true);
+    assert.equal(evaluateGuard('Write', { file_path: '.redline.json' }, { cwd: ws, sessionId: sid, env }).allow, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

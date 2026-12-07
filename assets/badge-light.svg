@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="456" height="28" viewBox="0 0 456 28" role="img" aria-label="CipherPunk Verified · Agile &amp; Audited · Hybrid · Cutover-Proven (Light)">
+  <rect x="0.75" y="0.75" width="454.5" height="26.5" rx="6" fill="#f4f7fa" stroke="#0b0f17" stroke-width="1.5"/>
+  <rect x="1.5" y="1.5" width="132" height="25" rx="5" fill="#0b0f17"/>
+  <polygon points="16,7 22,10.5 22,17.5 16,21 10,17.5 10,10.5" fill="none" stroke="#00f0b5" stroke-width="1.7" stroke-linejoin="round"/>
+  <circle cx="16" cy="14" r="2.3" fill="#38bdf8"/>
+  <text x="30" y="18" fill="#f1f5f9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="0.4">CIPHERPUNK</text>
+  <text x="146" y="18" fill="#047857" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="700">Agile &amp; Audited</text>
+  <text x="255" y="18" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8">·</text>
+  <text x="266" y="18" fill="#0369a1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="700">Hybrid</text>
+  <text x="313" y="18" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8">·</text>
+  <text x="324" y="18" fill="#0b0f17" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="700">Cutover-Proven</text>
+</svg>

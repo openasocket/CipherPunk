@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="456" height="28" viewBox="0 0 456 28" role="img" aria-label="CipherPunk Verified · Agile &amp; Audited · Hybrid · Cutover-Proven">
+  <defs>
+    <linearGradient id="cpbBg" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="100%" stop-color="#141c2b"/>
+    </linearGradient>
+    <linearGradient id="cpbAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00f0b5"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="454.5" height="26.5" rx="6" fill="url(#cpbBg)" stroke="#00f0b5" stroke-opacity="0.75" stroke-width="1.5"/>
+  <rect x="1.5" y="1.5" width="132" height="25" rx="5" fill="url(#cpbAccent)" fill-opacity="0.14"/>
+  <line x1="134" y1="2" x2="134" y2="26" stroke="#00f0b5" stroke-opacity="0.55" stroke-width="1.2"/>
+  <polygon points="16,7 22,10.5 22,17.5 16,21 10,17.5 10,10.5" fill="none" stroke="#00f0b5" stroke-width="1.7" stroke-linejoin="round"/>
+  <circle cx="16" cy="14" r="2.3" fill="#38bdf8"/>
+  <text x="30" y="18" fill="#f1f5f9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="0.4">CIPHERPUNK</text>
+  <text x="146" y="18" fill="#00f0b5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="600">Agile &amp; Audited</text>
+  <text x="255" y="18" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8">·</text>
+  <text x="266" y="18" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="600">Hybrid</text>
+  <text x="313" y="18" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8">·</text>
+  <text x="324" y="18" fill="#f1f5f9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="600">Cutover-Proven</text>
+</svg>

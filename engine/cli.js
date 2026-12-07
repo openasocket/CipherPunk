@@ -1,42 +1,55 @@
 #!/usr/bin/env node
 'use strict';
 // Unified CipherPunk CLI Router (engine/cli.js).
-// Zero npm runtime dependencies (Node >= 18). Enforces <= 8 KiB compact JSON stdout.
+// Zero npm runtime dependencies (Node >= 18). Fully standalone; accelerates opportunistically with optional peers/tools.
+// Enforces <= 8 KiB compact JSON stdout.
 
 const fs = require('fs');
 const path = require('path');
 const { scanRepository, probeRuntimeReadiness, fitCompactSummaryBudget } = require('./cbom-scan');
 const { simulateWireBudget } = require('./wire-budget');
 const { generateMigrationPlan } = require('./migration-planner');
-const { probeTlsEndpoint } = require('./tls-cert-probe');
+const { probeTlsEndpoint, createScopeAttestation } = require('./tls-cert-probe');
 const { runKatHarness } = require('./kat-harness');
 const { inspectDatasets, loadCatalog, isEnclaveMode } = require('./datasets');
+const { parseCryptoExceptions, readLedger, writeLedger, diffLedgers, manageEnclaveMemory } = require('./memory');
+const { detectCrewEnsemble } = require('../hooks/ensemble');
 
 const MAX_STDOUT_JSON_BYTES = 8192;
 
 function formatHelp() {
   return [
-    'CipherPunk CLI (Quantum Quint / Quantum Quinn) — Applied Crypto & PQC Readiness',
+    'CipherPunk CLI (Quantum Quint / Quantum Quinn) — Standalone Applied Crypto & PQC Readiness',
     '',
     'Usage: node engine/cli.js <command> [target] [options]',
     '',
     'Commands:',
     '  audit [dir]       Scan classical bugs (CP-CLS-*) & PQC readiness (CP-PQC-*), emit CBOM/SARIF/CRYPTO.md',
     '  wire-budget [dir] Simulate PQC wire-size impact on cookies, headers, JWTs, DB columns, and MTU',
-    '  plan [dir]        Generate 4-wave zero-downtime migration plan (add --emit-flashmob for plan.json)',
+    '  plan [dir]        Generate 4-wave zero-downtime migration plan (standalone or Crew Ensemble; optional --emit-flashmob)',
     '  probe             Attested TLS PQC group & certificate probe (--host, --port, --attestation)',
+    '  attest            Create a SHA-256 signed remote TLS probe scope attestation (--human-confirmed)',
     '  kat               Run air-gapped NIST PQC catalog integrity & KAT/property verification harness',
+    '  memory [action]   Manage censored .cipherpunk.json ledger, CBOM diffs, exception expiries & enclave memory',
     '  datasets          Inspect & verify pinned pqc-nist-catalog SHA-256 digest',
-    '  doctor            Inspect local runtime PQC readiness and catalog health',
+    '  doctor            Inspect standalone runtime PQC readiness, catalog health & optional accelerators',
     '',
     'Options:',
     '  --json                  Emit compact <= 8 KiB machine-readable JSON to stdout',
     '  --enclave               Air-gapped mode (hard-blocks outbound network probes)',
-    '  --out <dir>             Directory for full artifacts (cbom.cdx.json, findings.sarif, CRYPTO.md, plan.json)',
-    '  --emit-flashmob         (plan) Emit CrewFlashMob-compatible plan.json payload',
-    '  --host <host>           (probe / plan --emit-flashmob) Target host or CrewFlashMob harness',
+    '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
+    '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
+    '  --retention-years <n>   (audit / plan) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
+    '  --standalone            (plan) Force solo CipherPunk ownership across all 4 waves',
+    '  --emit-flashmob         (plan) Emit optional CrewFlashMob-compatible plan.json payload',
+    '  --host <host>           (probe / attest / plan --emit-flashmob) Target host or CrewFlashMob harness',
     '  --port <port>           (probe) Target TLS port (default: 443)',
     '  --attestation <file>    (probe) Signed scope attestation file for non-loopback hosts',
+    '  --approved-by <name>    (attest) Human approver identifier',
+    '  --ttl-days <1..7>       (attest) Attestation lifetime in days (default: 7)',
+    '  --human-confirmed       (attest) Explicit human confirmation flag',
+    '  --key <k> --value <v>   (memory pin|edit|forget) Enclave memory note key/value',
+    '  --confirm               (memory reset) Confirm clearing enclave memory',
     '  --catalog <file>        (kat / datasets) Verify custom catalog file fail-closed',
     '  -h, --help              Show help',
   ].join('\n');
@@ -46,30 +59,41 @@ function parseArgs(argv) {
   const args = argv.slice();
   const out = {
     command: null,
+    subcommand: null,
     target: '.',
     json: false,
     enclave: false,
-    outDir: null,
+    writeStore: false,
+    standalone: false,
     emitFlashmob: false,
+    humanConfirmed: false,
+    confirm: false,
+    outDir: null,
     host: null,
     port: null,
     attestation: null,
+    approvedBy: null,
+    ttlDays: null,
+    retentionYears: null,
     catalogPath: null,
     algorithms: null,
+    key: null,
+    value: null,
     help: false,
   };
 
+  const positionals = [];
   for (let i = 0; i < args.length; i += 1) {
     const tok = String(args[i]);
-    if (tok === '--help' || tok === '-h') {
-      out.help = true;
-    } else if (tok === '--json') {
-      out.json = true;
-    } else if (tok === '--enclave') {
-      out.enclave = true;
-    } else if (tok === '--emit-flashmob') {
-      out.emitFlashmob = true;
-    } else if (tok === '--out' || tok.startsWith('--out=')) {
+    if (tok === '--help' || tok === '-h') out.help = true;
+    else if (tok === '--json') out.json = true;
+    else if (tok === '--enclave') out.enclave = true;
+    else if (tok === '--write-store') out.writeStore = true;
+    else if (tok === '--standalone') out.standalone = true;
+    else if (tok === '--emit-flashmob') out.emitFlashmob = true;
+    else if (tok === '--human-confirmed') out.humanConfirmed = true;
+    else if (tok === '--confirm') out.confirm = true;
+    else if (tok === '--out' || tok.startsWith('--out=')) {
       out.outDir = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (tok === '--host' || tok.startsWith('--host=')) {
       out.host = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
@@ -77,17 +101,34 @@ function parseArgs(argv) {
       out.port = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--attestation' || tok.startsWith('--attestation=')) {
       out.attestation = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
+    } else if (tok === '--approved-by' || tok.startsWith('--approved-by=')) {
+      out.approvedBy = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
+    } else if (tok === '--ttl-days' || tok.startsWith('--ttl-days=')) {
+      out.ttlDays = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
+    } else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) {
+      out.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--catalog' || tok.startsWith('--catalog=')) {
       out.catalogPath = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (tok === '--algorithms' || tok.startsWith('--algorithms=')) {
       const val = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
       out.algorithms = String(val || '').split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (tok === '--key' || tok.startsWith('--key=')) {
+      out.key = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
+    } else if (tok === '--value' || tok.startsWith('--value=')) {
+      out.value = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (!tok.startsWith('-')) {
-      if (!out.command) out.command = tok;
-      else out.target = tok;
+      positionals.push(tok);
     } else {
       throw new Error(`Unknown CLI option: ${tok}`);
     }
+  }
+
+  if (positionals.length > 0) out.command = positionals[0];
+  if (out.command === 'memory') {
+    out.subcommand = positionals[1] || 'status';
+    if (positionals[2]) out.target = positionals[2];
+  } else if (positionals.length > 1) {
+    out.target = positionals[1];
   }
 
   return out;
@@ -115,14 +156,43 @@ function enforceCompactStdout(payload) {
   return str;
 }
 
+function probeOptionalBinary(name, env = process.env) {
+  const isWin = process.platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const dirs = String((env && env.PATH) || '').split(sep).filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      const st = fs.statSync(candidate);
+      if (!st.isFile()) continue;
+      if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+      return true;
+    } catch { /* next */ }
+  }
+  return false;
+}
+
 function runDoctor(options = {}) {
+  const env = options.env || process.env;
+  const target = path.resolve(options.target || '.');
   const catalogLoaded = loadCatalog(options);
-  const runtimes = probeRuntimeReadiness(options.target || '.', catalogLoaded.data);
+  const runtimes = probeRuntimeReadiness(target, catalogLoaded.data);
+  const ensemble = detectCrewEnsemble('cipherpunk', target, env);
+  const optionalAccelerators = {
+    opensslCli: probeOptionalBinary('openssl', env),
+    cbomkit: probeOptionalBinary('cbomkit', env) || probeOptionalBinary('cbomkit-theia', env),
+    testssl: probeOptionalBinary('testssl', env) || probeOptionalBinary('testssl.sh', env),
+    rustygraphify: probeOptionalBinary('rustygraphify', env),
+  };
+
   return {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'doctor',
-    enclave: isEnclaveMode(options, options.env || process.env),
+    executionMode: ensemble.isEnsemble ? 'ensemble' : 'standalone',
+    standaloneReady: Boolean(catalogLoaded.integrity.ok),
+    externalDependenciesRequired: 0,
+    enclave: isEnclaveMode(options, env),
     node: process.versions.node,
     openssl: process.versions.openssl,
     catalog: {
@@ -132,7 +202,88 @@ function runDoctor(options = {}) {
       verified: catalogLoaded.integrity.ok,
     },
     runtimes,
+    optionalAccelerators,
+    installedPeers: ensemble.installedPeers,
     ok: catalogLoaded.integrity.ok,
+  };
+}
+
+function runMemoryCommand(opts, env) {
+  const action = String(opts.subcommand || 'status').toLowerCase();
+  const absTarget = path.resolve(opts.target || '.');
+  const enclave = isEnclaveMode({ enclave: opts.enclave }, env);
+
+  if (action === 'status') {
+    const ledger = readLedger(absTarget);
+    const exceptions = parseCryptoExceptions(absTarget);
+    const mem = manageEnclaveMemory('inspect', { env });
+    return {
+      persona: 'cipherpunk',
+      wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+      mode: 'memory',
+      action: 'status',
+      enclave,
+      ledgerPresent: Boolean(ledger),
+      ledger,
+      exceptions: {
+        source: exceptions.source,
+        total: exceptions.total,
+        expired: exceptions.expired,
+        expiringSoon: exceptions.expiringSoon,
+        invalidDate: exceptions.invalidDate,
+      },
+      enclaveMemoryCount: mem.count,
+    };
+  }
+
+  if (action === 'sync') {
+    const prev = readLedger(absTarget);
+    const scan = scanRepository(absTarget, {
+      enclave,
+      retentionYears: opts.retentionYears,
+      writeStore: true,
+    });
+    return {
+      persona: 'cipherpunk',
+      wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+      mode: 'memory',
+      action: 'sync',
+      enclave,
+      ledger: scan.ledger,
+      diff: diffLedgers(prev, scan.ledger),
+      artifacts: scan.artifacts,
+    };
+  }
+
+  if (action === 'diff') {
+    const prev = readLedger(absTarget);
+    const scan = scanRepository(absTarget, {
+      enclave,
+      retentionYears: opts.retentionYears,
+    });
+    const nextLedger = {
+      posture: scan.summary.counts.classical > 0 || scan.summary.counts.critical > 0 ? 'fail' : (scan.summary.counts.pqc > 0 ? 'warn' : 'pass'),
+      currentWave: scan.summary.counts.classical > 0 ? 'wave-0' : (scan.summary.counts.pqc > 0 ? 'wave-1' : 'wave-4'),
+      counts: scan.summary.counts,
+      byRule: scan.summary.byRule,
+    };
+    return {
+      persona: 'cipherpunk',
+      wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+      mode: 'memory',
+      action: 'diff',
+      enclave,
+      baselinePresent: Boolean(prev),
+      diff: diffLedgers(prev, nextLedger),
+    };
+  }
+
+  return {
+    persona: 'cipherpunk',
+    wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+    mode: 'memory',
+    enclave,
+    ...manageEnclaveMemory(action, { env, key: opts.key, value: opts.value, confirm: opts.confirm }),
   };
 }
 
@@ -146,7 +297,12 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
   let payload;
 
   if (opts.command === 'audit') {
-    const res = scanRepository(opts.target, { outDir: opts.outDir, enclave });
+    const res = scanRepository(opts.target, {
+      outDir: opts.outDir,
+      enclave,
+      retentionYears: opts.retentionYears,
+      writeStore: opts.writeStore,
+    });
     payload = res.summary;
   } else if (opts.command === 'wire-budget') {
     payload = simulateWireBudget(opts.target, { algorithms: opts.algorithms, enclave });
@@ -154,8 +310,11 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     payload = generateMigrationPlan(opts.target, {
       outDir: opts.outDir,
       enclave,
+      retentionYears: opts.retentionYears,
+      standalone: opts.standalone,
       emitFlashmob: opts.emitFlashmob,
       host: opts.host || 'antigravity',
+      env,
     });
   } else if (opts.command === 'probe') {
     payload = await probeTlsEndpoint({
@@ -165,8 +324,26 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       enclave,
       env,
     });
+  } else if (opts.command === 'attest') {
+    const hosts = String(opts.host || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const created = createScopeAttestation({
+      humanConfirmed: opts.humanConfirmed,
+      approvedBy: opts.approvedBy,
+      allowedHosts: hosts,
+      ttlDays: opts.ttlDays,
+      outPath: opts.outDir,
+    });
+    payload = {
+      persona: 'cipherpunk',
+      wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+      mode: 'attest',
+      outPath: created.outPath,
+      attestation: created.doc,
+    };
   } else if (opts.command === 'kat') {
     payload = runKatHarness({ catalogPath: opts.catalogPath, enclave, env });
+  } else if (opts.command === 'memory') {
+    payload = runMemoryCommand(opts, env);
   } else if (opts.command === 'datasets') {
     payload = {
       persona: 'cipherpunk',
@@ -209,5 +386,6 @@ module.exports = {
   parseArgs,
   enforceCompactStdout,
   runDoctor,
+  runMemoryCommand,
   runCli,
 };

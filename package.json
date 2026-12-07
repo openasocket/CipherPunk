@@ -28,6 +28,8 @@
     ".opencode/",
     "agents/",
     "assets/*.svg",
+    "assets/icons/*.svg",
+    "docs/",
     "engine/",
     "hooks/",
     "lib/",

@@ -1,14 +1,46 @@
 'use strict';
-// Zero-byte standby SessionStart hook for CipherPunk (hooks/session-start.js).
+// SessionStart hook for CipherPunk (hooks/session-start.js).
+// - Solo workspace: emits compact valid JSON hookSpecificOutput (well under <= 1,100 token budget).
+// - Multi-peer Crew Ensemble: leader emits compact roster index; non-leader defers (0 bytes) until invoked.
+// - Explicitly disabled (/cipherpunk off, CIPHERPUNK_LEVEL=off, or CREW_STANDBY=1): emits 0 bytes.
 
 const { resolveActivation } = require('./activation');
+const { detectCrewEnsemble, shouldDeferSessionStart, formatEnsembleRosterIndex } = require('./ensemble');
 const { readInput, emitContext, rules } = require('./lib');
 
 function handleSessionStart(input = {}, env = process.env) {
-  const sid = (input && (input.session_id || input.sessionId)) || '';
-  const act = resolveActivation('cipherpunk', sid, env);
-  if (!act.active || act.mode === 'crew') return '';
-  return rules(act.level, 'quint', act.readonly);
+  const safeInput = input || {};
+  const safeEnv = env || process.env;
+  const sid = safeInput.session_id || safeInput.sessionId || '';
+  const cwd = safeInput.cwd || process.cwd();
+
+  if (String(safeEnv.CREW_STANDBY || '').trim() === '1') return '';
+
+  const act = resolveActivation('cipherpunk', sid, safeEnv);
+  if (act.mode === 'off') return '';
+
+  const ensembleInfo = detectCrewEnsemble('cipherpunk', cwd, safeEnv);
+
+  if (act.active) {
+    if (act.mode === 'crew') {
+      if (ensembleInfo.isEnsembleLeader || ensembleInfo.installedPeers.length <= 1) {
+        return formatEnsembleRosterIndex(ensembleInfo);
+      }
+      return '';
+    }
+    return rules(act.level, act.persona || 'quint', act.readonly);
+  }
+
+  // Multi-peer ensemble default: leader emits compact roster; non-leader defers (0 bytes)
+  if (shouldDeferSessionStart(ensembleInfo, safeEnv)) {
+    if (ensembleInfo.isEnsembleLeader) {
+      return formatEnsembleRosterIndex(ensembleInfo);
+    }
+    return '';
+  }
+
+  // Solo baseline: emit compact context within <= 1,100 token solo budget
+  return rules('full', act.persona || 'quint', false);
 }
 
 module.exports = { handleSessionStart };

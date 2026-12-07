@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { scanRepository } = require('./cbom-scan');
 const { simulateWireBudget } = require('./wire-budget');
+const { detectCrewEnsemble } = require('../hooks/ensemble');
 const { writeAtomicNoFollow } = require('../lib/fs-safe');
 
 const VALID_FLASHMOB_HOSTS = new Set([
@@ -35,10 +36,25 @@ function sanitizeSlug(raw, fallback = 'pqc-migration') {
   return fallback;
 }
 
-function buildMigrationWaves(auditResult, wireBudget) {
+function buildMigrationWaves(auditResult, wireBudget, options = {}) {
   const clsCount = auditResult.summary.counts.classical;
   const pqcCount = auditResult.summary.counts.pqc;
   const colOverflows = wireBudget.columnOverflows.length;
+
+  const installedPeers = new Set(
+    Array.isArray(options.installedPeers) && options.installedPeers.length > 0
+      ? options.installedPeers
+      : ['cipherpunk']
+  );
+  const standalone = options.standalone === true || (installedPeers.size === 1 && installedPeers.has('cipherpunk'));
+  const pickOwners = (preferred) => {
+    if (standalone) return ['cipherpunk'];
+    const present = preferred.filter((id) => id === 'cipherpunk' || installedPeers.has(id));
+    return present.length > 0 ? present : ['cipherpunk'];
+  };
+  const hasMeasureUp = !standalone && installedPeers.has('measureup');
+  const hasEdgeLord = !standalone && installedPeers.has('edgelord');
+  const telemetryOwner = hasMeasureUp ? 'MeasureUp telemetry' : 'application telemetry (OpenTelemetry / Prometheus / structured counters)';
 
   return [
     {
@@ -46,7 +62,7 @@ function buildMigrationWaves(auditResult, wireBudget) {
       order: 0,
       name: 'Classical Defect Remediation & Legacy Key Freeze',
       dependsOn: [],
-      owners: ['cipherpunk', 'neckbeard'],
+      owners: pickOwners(['cipherpunk', 'neckbeard']),
       blockingFindings: clsCount,
       tasks: [
         'Eliminate all CP-CLS-* findings (AES-ECB, static GCM nonces, non-CSPRNG tokens, non-constant-time MACs, weak KDFs, JWT alg confusion, unsafe hybrid combiners).',
@@ -64,7 +80,7 @@ function buildMigrationWaves(auditResult, wireBudget) {
       order: 1,
       name: 'Single Crypto-Agility Boundary & { v, alg, kid } Envelope',
       dependsOn: ['wave-0'],
-      owners: ['cipherpunk', 'propellerhead', 'neckbeard'],
+      owners: pickOwners(['cipherpunk', 'propellerhead', 'neckbeard']),
       blockingFindings: pqcCount,
       tasks: [
         'Consolidate scattered crypto call sites behind a single crypto-agility boundary module using platform-native / vetted libraries.',
@@ -84,7 +100,7 @@ function buildMigrationWaves(auditResult, wireBudget) {
       order: 2,
       name: 'PQ-Hybrid Edge TLS & Dual-Read / Dual-Verify',
       dependsOn: ['wave-1'],
-      owners: ['infrasmith', 'cipherpunk', 'edgelord'],
+      owners: pickOwners(['cipherpunk', 'infrasmith', 'edgelord']),
       tasks: [
         'Enable TLS 1.3 hybrid key exchange (X25519MLKEM768) at edge ingress/load balancers and verify via attested TLS probe.',
         'Upgrade non-ready container/runtime images to PQC-capable baselines (OpenSSL 3.5+, Go 1.24+, Node 24.7+, JDK 24+, .NET 10).',
@@ -93,7 +109,9 @@ function buildMigrationWaves(auditResult, wireBudget) {
       exitCriteria: [
         'Edge TLS negotiates X25519MLKEM768 with verified classical fallback',
         'Dual-read compatibility tests pass across v1 and v2 envelopes',
-        'EdgeLord adversarial audit confirms downgrade attempts are rejected',
+        hasEdgeLord
+          ? 'EdgeLord + CipherPunk adversarial checks confirm downgrade attempts are rejected'
+          : 'CipherPunk KAT and negative downgrade tests confirm downgrade attempts are rejected',
       ],
       rollback: 'Remove X25519MLKEM768 preference from ingress TLS group list; dual-read consumers remain backward compatible.',
     },
@@ -102,11 +120,11 @@ function buildMigrationWaves(auditResult, wireBudget) {
       order: 3,
       name: 'PQ-Hybrid Write Cutover & Idempotent Re-Encryption',
       dependsOn: ['wave-2'],
-      owners: ['cipherpunk', 'neckbeard', 'infrasmith'],
+      owners: pickOwners(['cipherpunk', 'neckbeard', 'infrasmith']),
       tasks: [
         'Flip envelope writer flag to emit v2 PQ-hybrid ciphertexts/signatures (X-Wing / ML-KEM-768 + ML-DSA-65 where budgeted).',
         'Run resumable, idempotent background re-encryption job migrating stored v1 records to v2 with checksum/tag verification.',
-        'Emit envelope version telemetry (v1_read_count, v2_read_count, v2_write_count) to MeasureUp.',
+        `Emit envelope version counters (v1_read_count, v2_read_count, v2_write_count) to ${telemetryOwner}.`,
       ],
       exitCriteria: [
         '100% of new writes emit v2 PQ-hybrid envelopes',
@@ -117,16 +135,18 @@ function buildMigrationWaves(auditResult, wireBudget) {
     {
       id: 'wave-4',
       order: 4,
-      name: 'MeasureUp Telemetry-Gated Classical Fallback Removal',
+      name: hasMeasureUp
+        ? 'MeasureUp Telemetry-Gated Classical Fallback Removal'
+        : 'Telemetry-Gated Classical Fallback Removal',
       dependsOn: ['wave-3'],
-      owners: ['measureup', 'cipherpunk', 'edgelord'],
+      owners: pickOwners(['cipherpunk', 'measureup', 'edgelord']),
       tasks: [
-        'Verify MeasureUp telemetry shows 0 v1 classical reads/verifications over a full key-rotation soak window (>= 14 days).',
+        `Verify ${telemetryOwner} shows 0 v1 classical reads/verifications over a full key-rotation soak window (>= 14 days).`,
         'Disable legacy classical write/verify paths and retire classical KMS/HSM keys per CNSA 2.0 / NIST IR 8547 schedule.',
         'Archive final CycloneDX 1.6 CBOM, SARIF 2.1.0, and KAT verification receipt.',
       ],
       exitCriteria: [
-        'MeasureUp reports v1_read_count == 0 for soak window',
+        `${hasMeasureUp ? 'MeasureUp' : 'Envelope telemetry'} reports v1_read_count == 0 for soak window`,
         'Downgrade tests confirm v1 classical envelopes are rejected after cutover',
       ],
       rollback: 'Re-enable v1 read-only fallback flag for emergency historical recovery without changing v2 writers.',
@@ -212,9 +232,20 @@ function buildFlashmobRequest(options = {}) {
 }
 
 function generateMigrationPlan(targetDir = '.', options = {}) {
-  const auditResult = options.auditResult || scanRepository(targetDir, { enclave: options.enclave });
+  const auditResult = options.auditResult || scanRepository(targetDir, {
+    enclave: options.enclave,
+    retentionYears: options.retentionYears,
+  });
   const wireBudget = options.wireBudget || simulateWireBudget(targetDir, { enclave: options.enclave });
-  const waves = buildMigrationWaves(auditResult, wireBudget);
+  const ensemble = options.standalone === true
+    ? { isEnsemble: false, installedPeers: ['cipherpunk'] }
+    : detectCrewEnsemble('cipherpunk', path.resolve(targetDir || '.'), options.env || process.env);
+  const installedPeers = Array.isArray(options.installedPeers)
+    ? options.installedPeers
+    : ensemble.installedPeers;
+  const standalone = options.standalone === true || installedPeers.length <= 1;
+
+  const waves = buildMigrationWaves(auditResult, wireBudget, { standalone, installedPeers });
   const flashmob = options.emitFlashmob ? buildFlashmobRequest(options) : null;
 
   const artifacts = {};
@@ -222,7 +253,12 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     const outAbs = path.resolve(options.outDir);
     fs.mkdirSync(outAbs, { recursive: true });
     const planPath = path.join(outAbs, 'migration-plan.json');
-    writeAtomicNoFollow(planPath, JSON.stringify({ waves, mosca: auditResult.mosca, wireBudget: wireBudget.summary }, null, 2) + '\n', 'migration plan', 0o644);
+    writeAtomicNoFollow(
+      planPath,
+      JSON.stringify({ executionMode: standalone ? 'standalone' : 'ensemble', installedPeers, waves, mosca: auditResult.mosca, wireBudget: wireBudget.summary }, null, 2) + '\n',
+      'migration plan',
+      0o644
+    );
     artifacts.migrationPlan = planPath;
 
     if (flashmob) {
@@ -236,6 +272,8 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'plan',
+    executionMode: standalone ? 'standalone' : 'ensemble',
+    installedPeers,
     enclave: Boolean(options.enclave),
     mosca: auditResult.mosca,
     counts: auditResult.summary.counts,

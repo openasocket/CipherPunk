@@ -185,6 +185,7 @@ function createSyncFilter(srcRoot) {
     if (!rel) return true;
     const norm = rel.split(path.sep).join('/');
     if (norm === '.github/workflows' || norm.startsWith('.github/workflows/')) return false;
+    if (norm.startsWith('assets/') && /\.(?:png|ico)$/i.test(norm)) return false;
     return true;
   };
 }

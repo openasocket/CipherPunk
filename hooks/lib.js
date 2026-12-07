@@ -1,22 +1,41 @@
 'use strict';
 // Shared CipherPunk hook helpers (hooks/lib.js).
 
-function readInput() {
+function readInput(timeoutMs = 1000, opts = {}) {
+  const failClosed = Boolean(opts && opts.failClosed);
   return new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve({});
     let data = '';
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => {
+      finish(failClosed ? { _parseError: 'stdin timeout' } : {});
+    }, timeoutMs);
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => {
-      if (data.length < 128 * 1024) data += chunk;
+      if (data.length < 256 * 1024) data += chunk;
     });
     process.stdin.on('end', () => {
+      const trimmed = data.trim();
+      if (!trimmed) return finish({});
       try {
-        resolve(data.trim() ? JSON.parse(data) : {});
-      } catch {
-        resolve({});
+        const parsed = JSON.parse(trimmed);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return finish(failClosed ? { _parseError: 'JSON payload must be an object' } : {});
+        }
+        finish(parsed);
+      } catch (err) {
+        finish(failClosed ? { _parseError: err.message || 'invalid JSON' } : {});
       }
     });
-    process.stdin.on('error', () => resolve({}));
+    process.stdin.on('error', (err) => {
+      finish(failClosed ? { _parseError: (err && err.message) || 'stdin error' } : {});
+    });
   });
 }
 
@@ -31,18 +50,30 @@ function emitContext(hookEventName, additionalContext) {
   process.stdout.write(JSON.stringify(payload) + '\n');
 }
 
+function emitDeny(reason) {
+  const payload = {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: String(reason || '[CIPHERPUNK-CRYPTO] Denied by CipherPunk security guard.'),
+    },
+  };
+  process.stdout.write(JSON.stringify(payload) + '\n');
+}
+
 function rules(level = 'full', alterEgo = 'quint', readonly = false) {
   const name = alterEgo === 'quinn' ? 'Quantum Quinn' : 'Quantum Quint';
   const posture = readonly ? 'READ-ONLY (audit/verify)' : 'WRITE+READ (implement/migrate)';
   return [
     `[CIPHERPUNK-CRYPTO] Active as ${name} (level=${level}, posture=${posture}).`,
     'Gates: Agile & Audited | Hybrid & Verified | Cutover-Proven.',
-    'Rules: Never roll custom crypto primitives; enforce {v,alg,kid} envelopes; keep /cipherpunk-audit & /cipherpunk-verify strictly read-only; never edit sibling .<peer>.json stores.',
+    'Rules: Never roll custom crypto primitives; enforce {v,alg,kid} envelopes; keep /cipherpunk-audit & /cipherpunk-verify strictly read-only; never edit .ai-audit/**, .crew.json, or sibling .<peer>.json stores.',
   ].join('\n');
 }
 
 module.exports = {
   readInput,
   emitContext,
+  emitDeny,
   rules,
 };

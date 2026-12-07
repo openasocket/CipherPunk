@@ -5,11 +5,13 @@
 // --enclave hard-blocks all outbound network probes.
 
 const crypto = require('crypto');
+const fs = require('fs');
 const net = require('net');
+const path = require('path');
 const tls = require('tls');
 const { isEnclaveMode } = require('./datasets');
 const { canonicalJsonStringify } = require('../lib/censor');
-const { readJsonObjectBounded } = require('../lib/fs-safe');
+const { assertNoAncestorSymlinks, assertNotSymlinkIfExists, readJsonObjectBounded, writeAtomicNoFollow } = require('../lib/fs-safe');
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const BLOCKED_METADATA_HOSTS = new Set([
@@ -300,12 +302,65 @@ async function probeTlsEndpoint(options = {}) {
   };
 }
 
+function createScopeAttestation(options = {}) {
+  if (!options.humanConfirmed) {
+    const err = new Error('Creating a remote TLS probe attestation requires explicit --human-confirmed approval.');
+    err.code = 'HUMAN_CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  const approvedBy = String(options.approvedBy || '').trim();
+  if (!approvedBy) {
+    const err = new Error('Attestation requires --approved-by <approver>.');
+    err.code = 'ATTESTATION_MISSING_APPROVER';
+    throw err;
+  }
+  const rawHosts = Array.isArray(options.allowedHosts) ? options.allowedHosts : [options.host];
+  const allowedHosts = [...new Set(rawHosts.map(normalizeHost).filter(Boolean))];
+  if (allowedHosts.length === 0) {
+    const err = new Error('Attestation requires at least one non-empty host (--host <hostname>).');
+    err.code = 'ATTESTATION_MISSING_HOSTS';
+    throw err;
+  }
+  for (const h of allowedHosts) {
+    if (isBlockedSsrfHost(h)) {
+      const err = new Error(`Refusing attestation for blocked SSRF/metadata address: ${h}`);
+      err.code = 'SSRF_BLOCKED';
+      throw err;
+    }
+  }
+  const ttlDays = Math.min(7, Math.max(1, Number(options.ttlDays) || 7));
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  const base = {
+    kind: 'cipherpunk-tls-probe-attestation',
+    schemaVersion: 1,
+    approvedBy,
+    allowedHosts,
+    issuedAtUtc: new Date(nowMs).toISOString(),
+    expiresAtUtc: new Date(nowMs + ttlDays * 24 * 60 * 60 * 1000).toISOString(),
+  };
+  const doc = {
+    ...base,
+    attestationSha256: computeAttestationDigest(base),
+  };
+
+  let outPath = null;
+  if (options.outPath) {
+    outPath = path.resolve(options.outPath);
+    assertNoAncestorSymlinks(outPath, 'TLS scope attestation');
+    assertNotSymlinkIfExists(outPath, 'TLS scope attestation');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    writeAtomicNoFollow(outPath, JSON.stringify(doc, null, 2) + '\n', 'TLS scope attestation', 0o600);
+  }
+  return { doc, outPath };
+}
+
 module.exports = {
   LOOPBACK_HOSTS,
   PQC_TLS_GROUPS,
   isLoopbackHost,
   isBlockedSsrfHost,
   computeAttestationDigest,
+  createScopeAttestation,
   verifyScopeAttestation,
   probeTlsEndpoint,
 };

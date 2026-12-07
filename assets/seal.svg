@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="CipherPunk Cryptographic Verification Seal — Quantum Quint">
+  <defs>
+    <radialGradient id="cpSealBg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#141c2b"/>
+      <stop offset="100%" stop-color="#0b0f17"/>
+    </radialGradient>
+    <linearGradient id="cpSealAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f0b5"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <circle cx="128" cy="128" r="122" fill="url(#cpSealBg)" stroke="url(#cpSealAccent)" stroke-width="3"/>
+  <circle cx="128" cy="128" r="112" fill="none" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6 4" stroke-opacity="0.7"/>
+  <circle cx="128" cy="128" r="88" fill="none" stroke="#00f0b5" stroke-width="1.5" stroke-opacity="0.65"/>
+  <polygon points="128,58 182,89 182,151 128,182 74,151 74,89" fill="#0f172a" stroke="url(#cpSealAccent)" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="128,76 164,97 164,143 128,164 92,143 92,97" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.7"/>
+  <circle cx="128" cy="112" r="13" fill="none" stroke="#00f0b5" stroke-width="3.2"/>
+  <path d="M120 125 L115 148 L141 148 L136 125" fill="none" stroke="#00f0b5" stroke-width="3.2" stroke-linejoin="round"/>
+  <circle cx="128" cy="58" r="4" fill="#00f0b5"/>
+  <circle cx="182" cy="89" r="4" fill="#38bdf8"/>
+  <circle cx="182" cy="151" r="4" fill="#38bdf8"/>
+  <circle cx="128" cy="182" r="4" fill="#00f0b5"/>
+  <circle cx="74" cy="151" r="4" fill="#38bdf8"/>
+  <circle cx="74" cy="89" r="4" fill="#38bdf8"/>
+  <text x="128" y="38" text-anchor="middle" fill="#00f0b5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.8">CIPHERPUNK VERIFIED</text>
+  <text x="128" y="210" text-anchor="middle" fill="#f1f5f9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" letter-spacing="1.4">QUANTUM QUINT</text>
+  <text x="128" y="226" text-anchor="middle" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9" font-weight="700" letter-spacing="1.1">AGILE · HYBRID · CUTOVER</text>
+</svg>

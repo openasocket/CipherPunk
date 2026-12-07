@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CipherPunk — Quantum Quint Compact Emblem">
+  <defs>
+    <linearGradient id="qBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="100%" stop-color="#141c2b"/>
+    </linearGradient>
+    <linearGradient id="qAcc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00f0b5"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#qBg)" stroke="#00f0b5" stroke-opacity="0.75" stroke-width="2.5"/>
+  <polygon points="64,18 102,40 102,88 64,110 26,88 26,40" fill="none" stroke="url(#qAcc)" stroke-width="3.5" stroke-linejoin="round"/>
+  <rect x="38" y="48" width="22" height="14" rx="3" fill="none" stroke="#eef6fb" stroke-width="2.6"/>
+  <rect x="68" y="48" width="22" height="14" rx="3" fill="none" stroke="#eef6fb" stroke-width="2.6"/>
+  <line x1="60" y1="53" x2="68" y2="53" stroke="#00f0b5" stroke-width="2.4"/>
+  <line x1="38" y1="45" x2="90" y2="45" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="64" y="88" text-anchor="middle" fill="#00f0b5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="700" letter-spacing="1.4">QUINT</text>
+</svg>

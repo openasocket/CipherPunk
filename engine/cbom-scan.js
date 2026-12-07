@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { loadCatalog } = require('./datasets');
+const { parseCryptoExceptions, writeLedger } = require('./memory');
 const { redactEvidence, sanitizeText } = require('../lib/censor');
 const {
   assertNotSymlinkIfExists,
@@ -272,14 +273,46 @@ function collectFiles(rootDir) {
   return results;
 }
 
-function readSiblingContext(targetDir) {
+function inferStandaloneRetentionYears(targetDir) {
+  const candidates = ['CRYPTO.md', 'PRIVACY.md', 'SECURITY.md', 'docs/PRIVACY.md', 'docs/SECURITY.md'];
+  const years = [];
+  for (const rel of candidates) {
+    const p = path.join(targetDir, rel);
+    try {
+      const st = assertNotSymlinkIfExists(p, rel);
+      if (!st || !st.isFile()) continue;
+      const text = readRegularFileBounded(p, 128 * 1024, rel, targetDir);
+      for (const m of text.matchAll(/(?:retention|retain(?:ed)?|shelf[- ]life|archive(?:d)?|keep\s+data)\b[^\n.]{0,60}?(\d{1,2})\s*(?:\+\s*)?(?:years?|yrs?)/gi)) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n >= 1 && n <= 50) years.push(n);
+      }
+    } catch { /* ignore unreadable docs */ }
+  }
+  return years.length > 0 ? Math.max(...years) : null;
+}
+
+const STANDALONE_BRIDGE_PATH_RE = /(?:^|\/)(?:routes?|controllers?|handlers?|endpoints?|api|auth|login|session|oauth|jwt|webhook|ingress|gateway|edge|middleware|proxy|tls|nginx|caddy|envoy)(?:\/|\.|-|_)/i;
+const STANDALONE_BRIDGE_CONTENT_RE = /\b(?:app\.(?:get|post|put|patch|delete|use)|router\.(?:get|post|put|patch|delete)|http\.HandleFunc|@app\.route|@RequestMapping|ssl_protocols|tls_min_version|Authorization|Set-Cookie|jwt\.verify)\b/;
+
+function isStandaloneExternalBridge(relPath, content) {
+  return STANDALONE_BRIDGE_PATH_RE.test(relPath) || STANDALONE_BRIDGE_CONTENT_RE.test(content);
+}
+
+function readSiblingContext(targetDir, options = {}) {
   const ctx = {
     retentionYears: null,
     retentionSource: 'default',
     bridges: new Set(),
+    bridgeSource: 'builtin-surface-heuristic',
     graphReachableFiles: new Set(),
+    reachabilitySource: 'builtin-full-scan',
     siblingsDetected: [],
   };
+
+  if (Number.isFinite(Number(options.retentionYears)) && Number(options.retentionYears) > 0) {
+    ctx.retentionYears = Number(options.retentionYears);
+    ctx.retentionSource = 'cli-flag';
+  }
 
   const tryReadJson = (rel) => {
     const p = path.join(targetDir, rel);
@@ -311,9 +344,18 @@ function readSiblingContext(targetDir) {
         if (pol && Number.isFinite(Number(pol.ttlDays))) candidates.push(Number(pol.ttlDays) / 365);
       }
     }
-    if (candidates.length > 0) {
+    if (candidates.length > 0 && ctx.retentionYears === null) {
       ctx.retentionYears = Math.max(...candidates);
       ctx.retentionSource = '.redline.json';
+    }
+  }
+
+  // Standalone fallback: infer retention horizon from repo policy docs when .redline.json is absent
+  if (ctx.retentionYears === null) {
+    const inferred = inferStandaloneRetentionYears(targetDir);
+    if (inferred !== null) {
+      ctx.retentionYears = inferred;
+      ctx.retentionSource = 'repo-policy-scan';
     }
   }
 
@@ -329,13 +371,14 @@ function readSiblingContext(targetDir) {
       const f = typeof b === 'string' ? b : (b && (b.file || b.path || b.target || ''));
       if (f) ctx.bridges.add(String(f).replace(/^\.\//, ''));
     }
+    if (ctx.bridges.size > 0) ctx.bridgeSource = '.neckbeard.json';
   }
 
   for (const sib of ['.propellerhead.json', '.tinfoil.json', '.infrasmith.json', '.rainmaker.json']) {
     if (tryReadJson(sib)) ctx.siblingsDetected.push(sib);
   }
 
-  // rustygraphify-out/graph.json -> reachability enrichment
+  // rustygraphify-out/graph.json -> reachability enrichment (optional accelerator)
   const graph = tryReadJson(path.join('rustygraphify-out', 'graph.json'));
   if (graph) {
     ctx.siblingsDetected.push('rustygraphify-out/graph.json');
@@ -345,6 +388,7 @@ function readSiblingContext(targetDir) {
       const f = n.file || n.path || n.source_file || '';
       if (f) ctx.graphReachableFiles.add(String(f).replace(/^\.\//, ''));
     }
+    if (ctx.graphReachableFiles.size > 0) ctx.reachabilitySource = 'rustygraphify-out/graph.json';
   }
 
   return ctx;
@@ -874,8 +918,10 @@ function fitCompactSummaryBudget(summaryObj, maxBytes = 8192) {
 function scanRepository(targetDir, options = {}) {
   const startMs = Date.now();
   const absRoot = path.resolve(targetDir || '.');
-  const catalog = loadCatalog({ enclave: options.enclave }).data;
-  const siblingCtx = readSiblingContext(absRoot);
+  const loadedCatalog = loadCatalog({ enclave: options.enclave });
+  const catalog = loadedCatalog.data;
+  const siblingCtx = readSiblingContext(absRoot, options);
+  const exceptions = parseCryptoExceptions(absRoot, options.nowMs);
   const files = collectFiles(absRoot);
 
   const allFindings = [];
@@ -888,8 +934,9 @@ function scanRepository(targetDir, options = {}) {
     }
     const relPath = path.relative(absRoot, absFile).split(path.sep).join('/');
     const fileFindings = scanFileContent(relPath, text);
+    const heuristicBridge = siblingCtx.bridges.size === 0 ? isStandaloneExternalBridge(relPath, text) : false;
     for (const f of fileFindings) {
-      f.isBridge = siblingCtx.bridges.has(relPath);
+      f.isBridge = siblingCtx.bridges.size > 0 ? siblingCtx.bridges.has(relPath) : heuristicBridge;
       f.reachable = siblingCtx.graphReachableFiles.size > 0
         ? siblingCtx.graphReachableFiles.has(relPath)
         : true;
@@ -969,6 +1016,15 @@ function scanRepository(targetDir, options = {}) {
     byRule,
     mosca,
     runtimes,
+    exceptions: {
+      source: exceptions.source,
+      total: exceptions.total,
+      expired: exceptions.expired,
+      expiringSoon: exceptions.expiringSoon,
+      invalidDate: exceptions.invalidDate,
+    },
+    bridgeSource: siblingCtx.bridgeSource,
+    reachabilitySource: siblingCtx.reachabilitySource,
     siblingsDetected: siblingCtx.siblingsDetected,
     topFindings: allFindings.slice(0, 20).map((f) => ({
       ruleId: f.ruleId,
@@ -985,6 +1041,17 @@ function scanRepository(targetDir, options = {}) {
     truncated: allFindings.length > 20,
   });
 
+  let ledgerWritten = null;
+  if (options.writeStore) {
+    const written = writeLedger(
+      absRoot,
+      { summary: compactSummary, exceptions },
+      { catalogSha256: loadedCatalog.integrity.actualSha256, persona: options.persona }
+    );
+    ledgerWritten = written.ledger;
+    artifacts.ledger = written.path;
+  }
+
   return {
     summary: compactSummary,
     findings: allFindings,
@@ -993,6 +1060,8 @@ function scanRepository(targetDir, options = {}) {
     cryptoMd,
     mosca,
     runtimes,
+    exceptions,
+    ledger: ledgerWritten,
     artifacts,
   };
 }

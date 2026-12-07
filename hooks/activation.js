@@ -19,8 +19,8 @@ function normalizeLevel(value) {
 
 function normalizeAlterEgo(value) {
   const v = String(value || '').trim().toLowerCase();
-  if (v === 'quint' || v === 'quantum-quint') return 'quint';
-  if (v === 'quinn' || v === 'quantum-quinn') return 'quinn';
+  if (v === 'quint' || v === 'quantum-quint' || v === 'quantum quint') return 'quint';
+  if (v === 'quinn' || v === 'quantum-quinn' || v === 'quantum quinn') return 'quinn';
   return null;
 }
 
@@ -73,7 +73,7 @@ function writePersonaSessionState(personaId, sessionId, patch, env = process.env
   personas[personaId] = next;
 
   const updated = {
-    crewEnabled: Boolean(cur.crewEnabled),
+    crewEnabled: typeof (patch && patch.crewEnabled) === 'boolean' ? patch.crewEnabled : Boolean(cur.crewEnabled),
     crewLevel: cur.crewLevel || 'full',
     personas,
     oneshot: patch && patch.oneShot === true
@@ -87,24 +87,47 @@ function writePersonaSessionState(personaId, sessionId, patch, env = process.env
   return updated;
 }
 
+function resolveAlterEgo(sessionEntry, env = process.env) {
+  const safe = env || process.env;
+  const fromSession = sessionEntry && normalizeAlterEgo(sessionEntry.persona);
+  if (fromSession) return fromSession;
+  const fromEnv = normalizeAlterEgo(safe.CIPHERPUNK_PERSONA);
+  return fromEnv || 'quint';
+}
+
 function resolveActivation(personaId = 'cipherpunk', sessionId = '', env = process.env) {
   const safe = env || process.env;
+  const st = readUnifiedSessionState(sessionId, safe);
+  const entry = isPlainObject(st.personas) && isPlainObject(st.personas[personaId]) ? st.personas[personaId] : null;
+  const persona = resolveAlterEgo(entry, safe);
+
+  const envLevel = normalizeLevel(safe.CIPHERPUNK_LEVEL);
+  if (envLevel === 'off') {
+    return { active: false, mode: 'off', level: 'off', persona, readonly: false };
+  }
   const activeEnv = String(safe.CREW_ACTIVE_PERSONA || safe.CREW_SOLO_PERSONA || '').trim().toLowerCase();
   if (activeEnv === personaId) {
-    return { active: true, mode: 'env', level: normalizeLevel(safe.CIPHERPUNK_LEVEL) || 'full', readonly: false };
+    return { active: true, mode: 'env', level: envLevel || 'full', persona, readonly: false };
   }
-  const st = readUnifiedSessionState(sessionId, safe);
+  if (envLevel && envLevel !== 'off') {
+    return { active: true, mode: 'env', level: envLevel, persona, readonly: false };
+  }
+  if (safe.CIPHERPUNK_AUTO_ACTIVATE === '1' || safe.CREW_EAGER_LOAD === '1') {
+    return { active: true, mode: 'env', level: 'full', persona, readonly: false };
+  }
   if (st.oneshot && st.oneshot.persona === personaId) {
-    return { active: true, mode: 'one-shot', level: st.oneshot.level || 'full', readonly: Boolean(st.oneshot.readonly) };
+    return { active: true, mode: 'one-shot', level: st.oneshot.level || 'full', persona, readonly: Boolean(st.oneshot.readonly) };
   }
-  const entry = isPlainObject(st.personas) && isPlainObject(st.personas[personaId]) ? st.personas[personaId] : null;
+  if (entry && entry.enabled === false) {
+    return { active: false, mode: 'off', level: 'off', persona, readonly: false };
+  }
   if (entry && entry.enabled === true) {
-    return { active: true, mode: 'persona', level: entry.level || 'full', readonly: Boolean(entry.readonly) };
+    return { active: true, mode: 'persona', level: entry.level || 'full', persona, readonly: Boolean(entry.readonly) };
   }
-  if (st.crewEnabled === true) {
-    return { active: true, mode: 'crew', level: st.crewLevel || 'full', readonly: false };
+  if (st.crewEnabled === true || safe.CREW_ENABLED === '1') {
+    return { active: true, mode: 'crew', level: st.crewLevel || 'full', persona, readonly: false };
   }
-  return { active: false, mode: 'standby', level: 'off', readonly: false };
+  return { active: false, mode: 'standby', level: 'off', persona, readonly: false };
 }
 
 module.exports = {
@@ -114,5 +137,6 @@ module.exports = {
   crewSessionStateDir,
   readUnifiedSessionState,
   writePersonaSessionState,
+  resolveAlterEgo,
   resolveActivation,
 };
