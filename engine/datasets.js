@@ -8,7 +8,13 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { canonicalJsonStringify } = require('../lib/censor');
-const { readJsonObjectBounded } = require('../lib/fs-safe');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  readJsonObjectBounded,
+  resolveContainedPath,
+  resolveCrewConfigDir,
+} = require('../lib/fs-safe');
 
 const CATALOG_DATA = Object.freeze({
   id: 'pqc-nist-catalog',
@@ -343,13 +349,40 @@ function verifyCatalogIntegrity(catalogObj = CATALOG_DATA, expectedSha256 = PINN
   };
 }
 
+function getDatasetsDir(env = process.env) {
+  return path.join(resolveCrewConfigDir(env), 'datasets');
+}
+
+function resolveDiskCatalogPath(env = process.env) {
+  const datasetsDir = getDatasetsDir(env);
+  const crewDir = resolveCrewConfigDir(env);
+  assertNoAncestorSymlinks(datasetsDir, 'datasets directory', crewDir);
+  const dirStat = assertNotSymlinkIfExists(datasetsDir, 'datasets directory');
+  if (!dirStat) {
+    return { datasetsDir, catalogPath: path.join(datasetsDir, 'pqc-nist-catalog.json'), exists: false };
+  }
+  if (!dirStat.isDirectory()) {
+    throw new Error(`Datasets path is not a directory: ${datasetsDir}`);
+  }
+  const contained = resolveContainedPath(datasetsDir, 'pqc-nist-catalog.json', 'PQC catalog file');
+  const fileStat = assertNotSymlinkIfExists(contained.absPath, 'PQC catalog file');
+  if (fileStat && !fileStat.isFile()) {
+    throw new Error(`Refusing non-regular PQC catalog file: ${contained.absPath}`);
+  }
+  return { datasetsDir, catalogPath: contained.absPath, exists: Boolean(fileStat) };
+}
+
 function loadCatalog(options = {}) {
+  const env = options.env || process.env;
   let data = CATALOG_DATA;
   let expectedSha = options.expectedSha256 || PINNED_CATALOG_SHA256;
   let source = 'bundled-airgapped';
+  let diskStatus = 'missing';
 
   if (options.catalogPath) {
-    const raw = readJsonObjectBounded(options.catalogPath, 512 * 1024, 'PQC catalog file');
+    const resolvedPath = path.resolve(options.catalogPath);
+    assertNoAncestorSymlinks(resolvedPath, 'PQC catalog file');
+    const raw = readJsonObjectBounded(resolvedPath, 512 * 1024, 'PQC catalog file');
     if (raw.sha256 && raw.data && typeof raw.data === 'object') {
       data = raw.data;
       expectedSha = options.expectedSha256 || raw.sha256;
@@ -357,9 +390,24 @@ function loadCatalog(options = {}) {
       data = raw;
     }
     source = 'file';
+    diskStatus = 'file';
   } else if (options.catalogOverride) {
     data = options.catalogOverride;
     source = 'override';
+    diskStatus = 'override';
+  } else {
+    const disk = resolveDiskCatalogPath(env);
+    if (disk.exists) {
+      const raw = readJsonObjectBounded(disk.catalogPath, 512 * 1024, 'PQC catalog file', disk.datasetsDir);
+      if (raw.sha256 && raw.data && typeof raw.data === 'object') {
+        data = raw.data;
+        expectedSha = options.expectedSha256 || PINNED_CATALOG_SHA256;
+      } else {
+        data = raw;
+      }
+      source = 'disk-catalog';
+      diskStatus = 'synced';
+    }
   }
 
   const integrity = verifyCatalogIntegrity(data, expectedSha);
@@ -373,6 +421,7 @@ function loadCatalog(options = {}) {
   return {
     data,
     source,
+    diskStatus,
     integrity,
   };
 }
@@ -382,12 +431,14 @@ function inspectDatasets(options = {}) {
   return {
     enclave: isEnclaveMode(options, options.env || process.env),
     networkRequired: false,
+    verifyMode: Boolean(options.verify),
     datasets: [
       {
         id: loaded.data.id,
         version: loaded.data.catalogVersion,
         publishedAt: loaded.data.publishedAt,
         source: loaded.source,
+        diskStatus: loaded.diskStatus,
         sha256: loaded.integrity.actualSha256,
         verified: loaded.integrity.ok,
         algorithmCount: Object.keys(loaded.data.algorithms).length,
@@ -400,6 +451,8 @@ function inspectDatasets(options = {}) {
 module.exports = {
   CATALOG_DATA,
   PINNED_CATALOG_SHA256,
+  getDatasetsDir,
+  resolveDiskCatalogPath,
   computeCatalogSha256,
   isEnclaveMode,
   verifyCatalogIntegrity,

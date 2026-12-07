@@ -9,7 +9,8 @@ const tls = require('node:tls');
 const { spawnSync } = require('node:child_process');
 const { probeTlsEndpoint, computeAttestationDigest, verifyScopeAttestation } = require('../engine/tls-cert-probe');
 const { runKatHarness } = require('../engine/kat-harness');
-const { CATALOG_DATA, loadCatalog } = require('../engine/datasets');
+const { CATALOG_DATA, PINNED_CATALOG_SHA256, inspectDatasets, loadCatalog } = require('../engine/datasets');
+const { runCli, MAX_STDOUT_JSON_BYTES } = require('../engine/cli');
 
 test('KAT harness verifies pinned pqc-nist-catalog and passes all ACVP + property checks', () => {
   const res = runKatHarness({ enclave: true });
@@ -17,10 +18,24 @@ test('KAT harness verifies pinned pqc-nist-catalog and passes all ACVP + propert
   assert.equal(res.summary.ok, true);
   assert.equal(res.summary.failed, 0);
   assert.ok(res.katVectors.length >= 6);
-  assert.ok(res.propertyChecks.length >= 6);
+  assert.ok(res.propertyChecks.length >= 8);
+  const propIds = new Set(res.propertyChecks.map((c) => c.id));
+  for (const reqId of [
+    'PROP-ROUNDTRIP',
+    'PROP-TAMPER-REJECT',
+    'PROP-SIGN-VERIFY-ROUNDTRIP',
+    'PROP-SIGNATURE-TAMPER-REJECT',
+    'PROP-DOWNGRADE-REJECT',
+    'PROP-DUAL-READ-COMPAT',
+    'PROP-HYBRID-COMBINER-BINDING',
+    'PROP-CONSTANT-TIME-MAC',
+  ]) {
+    assert.ok(propIds.has(reqId), `Expected KAT property check ${reqId}`);
+  }
   for (const check of [...res.katVectors, ...res.propertyChecks]) {
     assert.equal(check.ok, true, `Expected KAT/property check ${check.id} to pass`);
   }
+  assert.ok(Buffer.byteLength(JSON.stringify(res), 'utf8') <= MAX_STDOUT_JSON_BYTES);
 });
 
 test('tampered pqc-nist-catalog fails closed with CATALOG_INTEGRITY_FAILED', () => {
@@ -122,6 +137,98 @@ test('loopback TLS probe succeeds against ephemeral local TLS server', async (t)
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('datasets manages $CREW_CONFIG_DIR/datasets catalog, discloses missing fallback, enforces --verify tamper and symlink fail-closed', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-ds-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-ds-out-'));
+  const env = { ...process.env, CREW_CONFIG_DIR: tmp };
+  try {
+    // Unsynced disk catalog discloses missing cleanly with verified built-in fallback
+    const missingRes = await runCli(['datasets', '--verify', '--json'], env);
+    assert.equal(missingRes.exitCode, 0);
+    assert.ok(Buffer.byteLength(missingRes.text, 'utf8') <= MAX_STDOUT_JSON_BYTES);
+    const missingJson = JSON.parse(missingRes.text);
+    assert.equal(missingJson.verifyMode, true);
+    assert.equal(missingJson.datasets[0].diskStatus, 'missing');
+    assert.equal(missingJson.datasets[0].source, 'bundled-airgapped');
+    assert.equal(missingJson.datasets[0].verified, true);
+
+    // Synced valid disk catalog verifies cleanly
+    const dsDir = path.join(tmp, 'datasets');
+    fs.mkdirSync(dsDir, { recursive: true });
+    const catalogFile = path.join(dsDir, 'pqc-nist-catalog.json');
+    fs.writeFileSync(catalogFile, JSON.stringify({ sha256: PINNED_CATALOG_SHA256, data: CATALOG_DATA }));
+    const synced = inspectDatasets({ verify: true, env });
+    assert.equal(synced.datasets[0].diskStatus, 'synced');
+    assert.equal(synced.datasets[0].source, 'disk-catalog');
+    assert.equal(synced.datasets[0].verified, true);
+
+    // Tampered disk catalog fails closed on --verify
+    const tampered = JSON.parse(JSON.stringify(CATALOG_DATA));
+    tampered.algorithms['ML-DSA-65'].signatureBytes = 1234;
+    fs.writeFileSync(catalogFile, JSON.stringify({ sha256: PINNED_CATALOG_SHA256, data: tampered }));
+    assert.throws(
+      () => inspectDatasets({ verify: true, env }),
+      (err) => err && err.code === 'CATALOG_INTEGRITY_FAILED'
+    );
+
+    // Symlink disk catalog fails closed
+    fs.unlinkSync(catalogFile);
+    const outsideFile = path.join(outside, 'evil.json');
+    fs.writeFileSync(outsideFile, JSON.stringify(CATALOG_DATA));
+    fs.symlinkSync(outsideFile, catalogFile);
+    assert.throws(() => inspectDatasets({ verify: true, env }), /Refusing symlink/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('tls-cert-probe blocks IPv4-mapped SSRF, expired/symlink attestations, and CLI returns deterministic non-zero JSON error on enclave block', async () => {
+  await assert.rejects(
+    () => probeTlsEndpoint({ host: '::ffff:169.254.169.254', port: 443 }),
+    (err) => err && err.code === 'SSRF_BLOCKED'
+  );
+  await assert.rejects(
+    () => probeTlsEndpoint({ host: '0.0.0.0', port: 443 }),
+    (err) => err && err.code === 'SSRF_BLOCKED'
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-att-hard-'));
+  try {
+    const expiredBase = {
+      kind: 'cipherpunk-tls-probe-attestation',
+      schemaVersion: 1,
+      approvedBy: 'sec-lead',
+      allowedHosts: ['staging.example.test'],
+      expiresAtUtc: '2020-01-01T00:00:00.000Z',
+    };
+    const expiredPath = path.join(tmp, 'expired.json');
+    fs.writeFileSync(expiredPath, JSON.stringify({
+      ...expiredBase,
+      attestationSha256: computeAttestationDigest(expiredBase),
+    }));
+    assert.equal(verifyScopeAttestation(expiredPath, 'staging.example.test').code, 'ATTESTATION_EXPIRED');
+
+    const symAtt = path.join(tmp, 'sym-att.json');
+    fs.symlinkSync(expiredPath, symAtt);
+    assert.equal(verifyScopeAttestation(symAtt, 'staging.example.test').code, 'ATTESTATION_UNREADABLE');
+
+    // CLI subprocess with CREW_ENCLAVE=1 returns structured JSON error on stderr + non-zero exit code
+    const cliPath = path.resolve(__dirname, '..', 'engine', 'cli.js');
+    const res = spawnSync(process.execPath, [cliPath, 'probe', '--host', '127.0.0.1', '--port', '443', '--json'], {
+      env: { ...process.env, CREW_ENCLAVE: '1' },
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(res.status, 1);
+    const errJson = JSON.parse(res.stderr.trim());
+    assert.equal(errJson.ok, false);
+    assert.equal(errJson.error.code, 'ENCLAVE_NETWORK_BLOCKED');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

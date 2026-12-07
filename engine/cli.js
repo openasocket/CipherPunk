@@ -50,6 +50,7 @@ function formatHelp() {
     '  --human-confirmed       (attest) Explicit human confirmation flag',
     '  --key <k> --value <v>   (memory pin|edit|forget) Enclave memory note key/value',
     '  --confirm               (memory reset) Confirm clearing enclave memory',
+    '  --verify                (datasets) Strictly verify catalog SHA-256 digest fail-closed',
     '  --catalog <file>        (kat / datasets) Verify custom catalog file fail-closed',
     '  -h, --help              Show help',
   ].join('\n');
@@ -68,6 +69,7 @@ function parseArgs(argv) {
     emitFlashmob: false,
     humanConfirmed: false,
     confirm: false,
+    verify: false,
     outDir: null,
     host: null,
     port: null,
@@ -93,6 +95,7 @@ function parseArgs(argv) {
     else if (tok === '--emit-flashmob') out.emitFlashmob = true;
     else if (tok === '--human-confirmed') out.humanConfirmed = true;
     else if (tok === '--confirm') out.confirm = true;
+    else if (tok === '--verify') out.verify = true;
     else if (tok === '--out' || tok.startsWith('--out=')) {
       out.outDir = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (tok === '--host' || tok.startsWith('--host=')) {
@@ -152,6 +155,14 @@ function enforceCompactStdout(payload) {
       truncated: true,
     };
     str = JSON.stringify(slim);
+    if (Buffer.byteLength(str, 'utf8') > MAX_STDOUT_JSON_BYTES) {
+      str = JSON.stringify({
+        persona: slim.persona,
+        wireEnvelope: slim.wireEnvelope,
+        mode: slim.mode,
+        truncated: true,
+      });
+    }
   }
   return str;
 }
@@ -349,7 +360,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       persona: 'cipherpunk',
       wireEnvelope: '[CIPHERPUNK-CRYPTO]',
       mode: 'datasets',
-      ...inspectDatasets({ catalogPath: opts.catalogPath, enclave, env }),
+      ...inspectDatasets({ catalogPath: opts.catalogPath, verify: opts.verify, enclave, env }),
     };
   } else if (opts.command === 'doctor') {
     payload = runDoctor({ target: opts.target, catalogPath: opts.catalogPath, enclave, env });
@@ -357,25 +368,41 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     throw new Error(`Unknown command: ${opts.command}`);
   }
 
+  const exitCode = opts.command === 'kat' && payload && payload.summary && payload.summary.ok === false ? 1 : 0;
+
   if (opts.json) {
-    return { exitCode: 0, text: enforceCompactStdout(payload), payload };
+    return { exitCode, text: enforceCompactStdout(payload), payload };
   }
 
   const pretty = [
     `[CIPHERPUNK-CRYPTO] command=${opts.command} enclave=${enclave}`,
     enforceCompactStdout(payload),
   ].join('\n');
-  return { exitCode: 0, text: pretty, payload };
+  return { exitCode, text: pretty, payload };
 }
 
 if (require.main === module) {
-  runCli(process.argv.slice(2), process.env)
+  const argv = process.argv.slice(2);
+  const wantJson = argv.includes('--json');
+  runCli(argv, process.env)
     .then((res) => {
       process.stdout.write(res.text + '\n');
       process.exit(res.exitCode);
     })
     .catch((err) => {
-      process.stderr.write(`Error [${err.code || 'CLI_ERROR'}]: ${err.message}\n`);
+      if (wantJson) {
+        process.stderr.write(enforceCompactStdout({
+          persona: 'cipherpunk',
+          wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+          ok: false,
+          error: {
+            code: (err && err.code) || 'CLI_ERROR',
+            message: err && err.message ? err.message : String(err),
+          },
+        }) + '\n');
+      } else {
+        process.stderr.write(`Error [${(err && err.code) || 'CLI_ERROR'}]: ${err && err.message ? err.message : String(err)}\n`);
+      }
       process.exit(1);
     });
 }

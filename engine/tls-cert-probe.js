@@ -10,7 +10,7 @@ const net = require('net');
 const path = require('path');
 const tls = require('tls');
 const { isEnclaveMode } = require('./datasets');
-const { canonicalJsonStringify } = require('../lib/censor');
+const { canonicalJsonStringify, sanitizeText } = require('../lib/censor');
 const { assertNoAncestorSymlinks, assertNotSymlinkIfExists, readJsonObjectBounded, writeAtomicNoFollow } = require('../lib/fs-safe');
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -49,6 +49,8 @@ function isBlockedSsrfHost(host) {
   const norm = normalizeHost(host);
   if (BLOCKED_METADATA_HOSTS.has(norm)) return true;
   if (norm.startsWith('169.254.')) return true;
+  if (norm.startsWith('::ffff:169.254.') || norm === '::ffff:a9fe:a9fe') return true;
+  if (norm === '0.0.0.0' || norm === '::') return true;
   return false;
 }
 
@@ -184,8 +186,8 @@ function singleTlsHandshake({ host, port, servername, ecdhCurve, timeoutMs, reje
           seenFp.add(cur.fingerprint256);
           const pkInfo = classifyCertPublicKey(cur);
           chain.push({
-            subjectCN: cur.subject && cur.subject.CN ? String(cur.subject.CN) : '',
-            issuerCN: cur.issuer && cur.issuer.CN ? String(cur.issuer.CN) : '',
+            subjectCN: cur.subject && cur.subject.CN ? sanitizeText(String(cur.subject.CN), 128) : '',
+            issuerCN: cur.issuer && cur.issuer.CN ? sanitizeText(String(cur.issuer.CN), 128) : '',
             validFrom: cur.valid_from || '',
             validTo: cur.valid_to || '',
             algorithm: pkInfo.algorithm,

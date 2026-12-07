@@ -122,20 +122,59 @@ function runPropertyChecks() {
   });
   checks.push({ id: 'PROP-ROUNDTRIP', ok: crypto.timingSafeEqual(sample, decV2) });
 
-  // 2. Tamper rejection (ciphertext bit flip + AAD alg flip)
+  // 2. Tamper rejection (ciphertext bit flip + auth tag bit flip + AAD kid tamper)
   const tamperedCt = { ...envV2 };
   const rawCt = Buffer.from(tamperedCt.ct, 'base64url');
   rawCt[0] ^= 0xff;
   tamperedCt.ct = rawCt.toString('base64url');
-  let tamperRejected = false;
+  let ctTamperRejected = false;
   try {
     openAgileEnvelope(tamperedCt, keyMap, { allowedAlgs: new Set(['X-Wing+AES-256-GCM']), minVersion: 2 });
   } catch {
-    tamperRejected = true;
+    ctTamperRejected = true;
   }
-  checks.push({ id: 'PROP-TAMPER-REJECT', ok: tamperRejected });
+  const tamperedTag = { ...envV2 };
+  const rawTag = Buffer.from(tamperedTag.tag, 'base64url');
+  rawTag[0] ^= 0x01;
+  tamperedTag.tag = rawTag.toString('base64url');
+  let tagTamperRejected = false;
+  try {
+    openAgileEnvelope(tamperedTag, keyMap, { allowedAlgs: new Set(['X-Wing+AES-256-GCM']), minVersion: 2 });
+  } catch {
+    tagTamperRejected = true;
+  }
+  let aadTamperRejected = false;
+  try {
+    openAgileEnvelope({ ...envV2, kid: 'k-v1' }, keyMap, { allowedAlgs: new Set(['X-Wing+AES-256-GCM']), minVersion: 2 });
+  } catch {
+    aadTamperRejected = true;
+  }
+  checks.push({ id: 'PROP-TAMPER-REJECT', ok: ctTamperRejected && tagTamperRejected && aadTamperRejected });
 
-  // 3. Downgrade rejection (minVersion=2 rejects v=1 and alg='none')
+  // 3. Sign/verify round-trip + signature tamper rejection (Ed25519 universal + ML-DSA-65 when runtime supports FIPS 204)
+  const edKeys = crypto.generateKeyPairSync('ed25519');
+  const edSig = crypto.sign(null, sample, edKeys.privateKey);
+  const edValid = crypto.verify(null, sample, edKeys.publicKey, edSig);
+  const edSigTampered = Buffer.from(edSig);
+  edSigTampered[0] ^= 0x80;
+  const edTamperRejected = !crypto.verify(null, sample, edKeys.publicKey, edSigTampered);
+  const edPayloadTamperRejected = !crypto.verify(null, Buffer.concat([sample, Buffer.from('!')]), edKeys.publicKey, edSig);
+  checks.push({ id: 'PROP-SIGN-VERIFY-ROUNDTRIP', ok: edValid });
+  checks.push({ id: 'PROP-SIGNATURE-TAMPER-REJECT', ok: edTamperRejected && edPayloadTamperRejected });
+
+  try {
+    const mlDsaKeys = crypto.generateKeyPairSync('ml-dsa-65');
+    const pqSig = crypto.sign(null, sample, mlDsaKeys.privateKey);
+    const pqValid = crypto.verify(null, sample, mlDsaKeys.publicKey, pqSig);
+    const pqTampered = Buffer.from(pqSig);
+    pqTampered[0] ^= 0x01;
+    const pqRejected = !crypto.verify(null, sample, mlDsaKeys.publicKey, pqTampered);
+    checks.push({ id: 'PROP-MLDSA65-SIGN-VERIFY', ok: pqValid && pqRejected, mode: 'native-fips204' });
+  } catch {
+    // Node < 24.7 / OpenSSL < 3.5 lacks native ML-DSA-65; Ed25519 sign/verify + tamper checks already enforced above
+  }
+
+  // 4. Downgrade rejection (minVersion=2 rejects v=1, alg='none', and disallowed classical alg)
   const envV1 = sealAgileEnvelope(sample, keyMap, { v: 1, alg: 'AES-256-GCM', kid: 'k-v1' });
   let downgradeRejected = false;
   try {
@@ -149,9 +188,15 @@ function runPropertyChecks() {
   } catch {
     algNoneRejected = true;
   }
-  checks.push({ id: 'PROP-DOWNGRADE-REJECT', ok: downgradeRejected && algNoneRejected });
+  let classicalAlgRejected = false;
+  try {
+    openAgileEnvelope({ ...envV1, v: 2 }, keyMap, { allowedAlgs: new Set(['X-Wing+AES-256-GCM']), minVersion: 2 });
+  } catch {
+    classicalAlgRejected = true;
+  }
+  checks.push({ id: 'PROP-DOWNGRADE-REJECT', ok: downgradeRejected && algNoneRejected && classicalAlgRejected });
 
-  // 4. Dual-read backward compatibility (Wave 2/3 reads both v1 and v2)
+  // 5. Dual-read backward compatibility (Wave 2/3 reads both v1 and v2)
   const dualAllowed = new Set(['AES-256-GCM', 'X-Wing+AES-256-GCM']);
   const dualV1 = openAgileEnvelope(envV1, keyMap, { allowedAlgs: dualAllowed, minVersion: 1 });
   const dualV2 = openAgileEnvelope(envV2, keyMap, { allowedAlgs: dualAllowed, minVersion: 1 });
@@ -160,7 +205,7 @@ function runPropertyChecks() {
     ok: crypto.timingSafeEqual(sample, dualV1) && crypto.timingSafeEqual(sample, dualV2),
   });
 
-  // 5. Hybrid combiner HKDF ciphertext & domain binding
+  // 6. Hybrid combiner HKDF ciphertext & domain binding
   const baseInputs = {
     pqSs: crypto.randomBytes(32),
     classicalSs: crypto.randomBytes(32),
@@ -176,14 +221,20 @@ function runPropertyChecks() {
     ok: !k1.equals(kDiffCt) && !k1.equals(kDiffDomain),
   });
 
-  // 6. Constant-time comparison sanity (timingSafeEqual exact behavior)
+  // 7. Constant-time comparison sanity (timingSafeEqual exact behavior + mismatched-length guard)
   const macA = crypto.createHmac('sha256', keyV2).update(sample).digest();
   const macB = crypto.createHmac('sha256', keyV2).update(sample).digest();
   const macBad = Buffer.from(macB);
   macBad[macBad.length - 1] ^= 0x01;
+  let lenMismatchThrows = false;
+  try {
+    crypto.timingSafeEqual(macA, macA.subarray(0, 16));
+  } catch {
+    lenMismatchThrows = true;
+  }
   checks.push({
     id: 'PROP-CONSTANT-TIME-MAC',
-    ok: crypto.timingSafeEqual(macA, macB) === true && crypto.timingSafeEqual(macA, macBad) === false,
+    ok: crypto.timingSafeEqual(macA, macB) === true && crypto.timingSafeEqual(macA, macBad) === false && lenMismatchThrows,
   });
 
   return checks;
