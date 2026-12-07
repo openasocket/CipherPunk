@@ -772,7 +772,7 @@ function computeMoscaScore(findings, siblingCtx, catalog, currentYear = 2026) {
   };
 }
 
-function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.1.0') {
+function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.2.0') {
   const seenAssets = new Map();
   const oidByAlg = {
     RSA: '1.2.840.113549.1.1.1',
@@ -845,7 +845,7 @@ function severityToSarifLevel(sev) {
   return 'note';
 }
 
-function buildSarif210(findings, version = '0.1.0') {
+function buildSarif210(findings, version = '0.2.0') {
   const rulesMap = new Map();
   const results = [];
 

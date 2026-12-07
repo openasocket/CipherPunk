@@ -5,12 +5,12 @@
   },
   "metadata": {
     "description": "Applied cryptography, post-quantum readiness (FIPS 203/204/205), CBOM/SARIF auditing, wire-budget simulation, and zero-downtime crypto-agility migrations.",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "plugins": [
     {
       "name": "cipherpunk",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source": "./",
       "description": "Applied cryptography, post-quantum readiness (FIPS 203/204/205), CBOM/SARIF auditing, wire-budget simulation, and zero-downtime crypto-agility migrations."
     }

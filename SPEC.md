@@ -1,4 +1,4 @@
-# CipherPunk Technical Specification (v0.1.0)
+# CipherPunk Technical Specification (v0.2.0)
 
 ## 1. Overview
 

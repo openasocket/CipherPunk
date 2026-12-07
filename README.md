@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/posture-Write%20%2B%20Read%20Split-0f766e?style=flat-square&labelColor=0b0f17" alt="Write and Read-Only Split">
   <img src="https://img.shields.io/badge/enclave-Air--Gap%20Ready%20%C2%B7%200--Dep%20Node%20%E2%89%A518-047857?style=flat-square&labelColor=0b0f17" alt="Air-Gap Ready Zero-Dep Node 18+">
   <img src="https://img.shields.io/badge/harnesses-9%20AI%20Coding%20Agents-0369a1?style=flat-square&labelColor=0b0f17" alt="9 AI Coding Agent Harnesses">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20AGPL--3.0-1e293b?style=flat-square&labelColor=0b0f17" alt="v0.1.0 AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.2.0%20%C2%B7%20AGPL--3.0-1e293b?style=flat-square&labelColor=0b0f17" alt="v0.2.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
