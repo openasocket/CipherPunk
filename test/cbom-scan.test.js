@@ -143,3 +143,101 @@ test('CLI audit --json strictly enforces <= 8 KiB compact JSON stdout budget eve
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('cbom-scan enforces precision on safe code, runtime matrix (oqs-provider/Java/single-major Docker), CRYPTO.md exceptions, PEM redaction, and symlink fail-closed', () => {
+  const tmp = makeTempDir('cp-scan-harden-');
+  const outDir = path.join(tmp, '.local-out');
+  const outsideDir = makeTempDir('cp-scan-outside-');
+  try {
+    // Safe code that previously triggered false positives (colorIdx, enum 'SIGNATURE', empty-string/byteLength checks)
+    fs.writeFileSync(path.join(tmp, 'safe.js'), [
+      "const colorIdx = Math.floor(Math.random() * 5);",
+      "const divWidth = Math.floor(Math.random() * 100);",
+      "const isSignature = spec.family === 'SIGNATURE';",
+      "if (hmac === '' || expectedSig.byteLength !== providedSig.byteLength) return false;",
+    ].join('\n'));
+
+    // Single-line PEM secret next to classical bug must be redacted in snippet
+    fs.writeFileSync(path.join(tmp, 'leak.js'), [
+      "const key = '-----BEGIN RSA PRIVATE KEY-----MIIEowIBAAKCAQEA123456'; const c = crypto.createCipheriv('aes-256-ecb', key, null);",
+    ].join('\n'));
+
+    // Runtime readiness: single-major Docker tags, oqs-provider, OpenSSL 3.5, Java pom.xml
+    fs.writeFileSync(path.join(tmp, 'Dockerfile'), [
+      'FROM node:25-alpine',
+      'FROM eclipse-temurin:24-jdk',
+      'RUN apk add openssl-3.5.0 oqs-provider',
+    ].join('\n'));
+    fs.writeFileSync(path.join(tmp, 'pom.xml'), '<project><properties><java.version>24</java.version></properties></project>\n');
+
+    // CRYPTO.md with both a 6-col Findings Inventory table (must NOT be parsed as exceptions) and an Exception Register (1 active, 1 expired, 1 undated)
+    fs.writeFileSync(path.join(tmp, 'CRYPTO.md'), [
+      '# CRYPTO.md',
+      '',
+      '## Findings Inventory',
+      '',
+      '| Rule | Severity | Wave | Location | Algorithm | Remediation |',
+      '| --- | --- | --- | --- | --- | --- |',
+      '| `CP-CLS-001` | critical | Wave 0 | `leak.js:1` | `AES-ECB` | Replace with AES-256-GCM |',
+      '',
+      '## Exception Register (Mandatory Expiry Dates Required)',
+      '',
+      '| Exception ID | Rule | Scope | Compensating Control | Owner | expiresAt (ISO-8601) |',
+      '| --- | --- | --- | --- | --- | --- |',
+      '| EX-001 | `CP-PQC-001` | Legacy partner | Edge hybrid TLS | sec-team | `2099-01-01` |',
+      '| EX-002 | `CP-PQC-002` | Expired waiver | None | sec-team | `2020-01-01` |',
+      '| EX-003 | `CP-PQC-003` | Undated waiver | Pending | sec-team | `` |',
+      '',
+    ].join('\n'));
+
+    const res = scanRepository(tmp, { outDir, nowMs: Date.parse('2026-12-07T00:00:00Z') });
+
+    // Zero false positives on safe.js
+    const safeHits = res.findings.filter((f) => f.file === 'safe.js');
+    assert.equal(safeHits.length, 0, `Expected 0 findings on safe.js, got ${JSON.stringify(safeHits)}`);
+
+    // PEM private key redacted from snippet
+    const leakHit = res.findings.find((f) => f.file === 'leak.js' && f.ruleId === 'CP-CLS-001');
+    assert.ok(leakHit);
+    assert.doesNotMatch(leakHit.snippet, /MIIEowIBAAK/);
+    assert.match(leakHit.snippet, /\[REDACTED_PRIVATE_KEY\]/);
+
+    // Runtime readiness matrix checks
+    const dockerNode = res.runtimes.find((r) => r.runtime === 'docker-node');
+    const dockerJava = res.runtimes.find((r) => r.runtime === 'docker-java');
+    const oqsProv = res.runtimes.find((r) => r.runtime === 'oqs-provider');
+    const dockerOssl = res.runtimes.find((r) => r.runtime === 'docker-openssl');
+    const javaMaven = res.runtimes.find((r) => r.runtime === 'java-maven');
+    assert.equal(dockerNode.pqcReady, true);
+    assert.equal(dockerJava.pqcReady, true);
+    assert.equal(oqsProv.pqcReady, true);
+    assert.equal(dockerOssl.pqcReady, true);
+    assert.equal(javaMaven.pqcReady, true);
+
+    // Exception parsing ignores Findings Inventory and flags expired + undated exceptions
+    assert.equal(res.exceptions.total, 3);
+    assert.equal(res.exceptions.active, 1);
+    assert.equal(res.exceptions.expired, 1);
+    assert.equal(res.exceptions.invalidDate, 1);
+    assert.match(res.cryptoMd, /Exception gate failing: 1 expired, 1 undated\/invalid-date/);
+    assert.match(res.cryptoMd, /EX-002/);
+    assert.match(res.cryptoMd, /EX-003/);
+
+    // CycloneDX 1.6 classification & nistQuantumSecurityLevel
+    const comp = res.cbom.components[0];
+    assert.equal(comp.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel, 0);
+    assert.ok(comp.properties.some((p) => p.name === 'cipherpunk:classification'));
+
+    // Fail-closed symlink rejection on target directory and outDir
+    const symTarget = path.join(tmp, 'sym-target');
+    fs.symlinkSync(outsideDir, symTarget);
+    assert.throws(() => scanRepository(symTarget), /Refusing symlink/);
+
+    const symOut = path.join(tmp, 'sym-out');
+    fs.symlinkSync(outsideDir, symOut);
+    assert.throws(() => scanRepository(tmp, { outDir: symOut }), /Refusing symlink/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});

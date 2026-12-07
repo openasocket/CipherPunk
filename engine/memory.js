@@ -57,13 +57,30 @@ function parseCryptoExceptions(targetDir, nowMs = Date.now()) {
 
   const lines = content.split(/\r?\n/);
   const soonWindowMs = 14 * 24 * 60 * 60 * 1000;
+  let inExceptionTable = false;
+
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line.startsWith('|') || !line.endsWith('|')) continue;
+    if (!line.startsWith('|') || !line.endsWith('|')) {
+      inExceptionTable = false;
+      continue;
+    }
     const cols = line.split('|').slice(1, -1).map((c) => c.trim().replace(/^`|`$/g, ''));
-    if (cols.length < 6) continue;
-    const [id, rule, scope, control, owner, expiresAt] = cols;
-    if (!id || id.startsWith('---') || /^exception\s*id$/i.test(id) || /^EX-TEMPLATE-/i.test(id)) continue;
+    if (cols.length < 5) continue;
+    const firstCol = cols[0] || '';
+    if (/^-{3,}$/.test(firstCol)) continue;
+    if (/^exception\s*id$/i.test(firstCol) || cols.some((c) => /expiresAt/i.test(c))) {
+      inExceptionTable = true;
+      continue;
+    }
+    if (/^(?:rule|runtime|finding|wave)$/i.test(firstCol)) {
+      inExceptionTable = false;
+      continue;
+    }
+    if (!inExceptionTable) continue;
+
+    const [id, rule, scope, control, owner, expiresAt = ''] = cols;
+    if (!id || /^EX-TEMPLATE-/i.test(id)) continue;
 
     result.total += 1;
     const validFormat = ISO_DATE_RE.test(expiresAt);

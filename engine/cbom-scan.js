@@ -9,6 +9,7 @@ const { loadCatalog } = require('./datasets');
 const { parseCryptoExceptions, writeLedger } = require('./memory');
 const { redactEvidence, sanitizeText } = require('../lib/censor');
 const {
+  assertNoAncestorSymlinks,
   assertNotSymlinkIfExists,
   readJsonObjectBounded,
   readRegularFileBounded,
@@ -30,6 +31,8 @@ const SKIP_DIRS = new Set([
   '__pycache__',
   'coverage',
   '.cipherpunk-raw',
+  '.maestro',
+  '.crew',
 ]);
 
 const CODE_EXTENSIONS = new Set([
@@ -262,10 +265,17 @@ function collectFiles(rootDir) {
       if (results.length >= MAX_SCAN_FILES) break;
       const full = path.join(dir, ent.name);
       if (ent.isSymbolicLink()) continue;
-      if (ent.isDirectory()) {
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
         if (SKIP_DIRS.has(ent.name)) continue;
         stack.push(full);
-      } else if (ent.isFile() && isScannableFile(ent.name)) {
+      } else if (st.isFile() && isScannableFile(ent.name)) {
         results.push(full);
       }
     }
@@ -395,9 +405,9 @@ function readSiblingContext(targetDir, options = {}) {
 }
 
 function parseSemverTuple(raw) {
-  const m = String(raw || '').match(/(\d+)\.(\d+)(?:\.(\d+))?/);
+  const m = String(raw || '').match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
   if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+  return [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)];
 }
 
 function versionGte(actual, min) {
@@ -468,7 +478,7 @@ function probeRuntimeReadiness(targetDir, catalog) {
           pqcReady: versionGte(tag, matrix.go.minVersion),
           source: 'Dockerfile',
         });
-      } else if (img.includes('openjdk') || img.includes('temurin') || img.includes('corretto')) {
+      } else if (img.includes('openjdk') || img.includes('temurin') || img.includes('corretto') || img.includes('java')) {
         runtimes.push({
           runtime: 'docker-java',
           detected: tag,
@@ -484,7 +494,61 @@ function probeRuntimeReadiness(targetDir, catalog) {
           pqcReady: versionGte(tag, matrix.dotnet.minVersion),
           source: 'Dockerfile',
         });
+      } else if (img.includes('rust')) {
+        runtimes.push({
+          runtime: 'docker-rust',
+          detected: tag,
+          minPqc: 'ml-kem / aws-lc-rs',
+          pqcReady: versionGte(tag, '1.80.0'),
+          source: 'Dockerfile',
+        });
       }
+    }
+    if (/\b(?:oqs-provider|oqsprovider|liboqs)\b/i.test(dockerfile)) {
+      runtimes.push({
+        runtime: 'oqs-provider',
+        detected: 'configured',
+        minPqc: 'oqs-provider / OpenSSL 3.5+',
+        pqcReady: true,
+        source: 'Dockerfile',
+      });
+    }
+    const osslMatch = dockerfile.match(/openssl[-_\s:=]+(\d+\.\d+\.\d+)/i);
+    if (osslMatch) {
+      runtimes.push({
+        runtime: 'docker-openssl',
+        detected: osslMatch[1],
+        minPqc: matrix.openssl.minVersion,
+        pqcReady: versionGte(osslMatch[1], matrix.openssl.minVersion),
+        source: 'Dockerfile',
+      });
+    }
+  }
+
+  const opensslCnf = checkFile('openssl.cnf');
+  if (opensslCnf && /\boqsprovider\b/i.test(opensslCnf)) {
+    runtimes.push({
+      runtime: 'oqs-provider',
+      detected: 'openssl.cnf',
+      minPqc: 'oqs-provider / OpenSSL 3.5+',
+      pqcReady: true,
+      source: 'openssl.cnf',
+    });
+  }
+
+  const pomXml = checkFile('pom.xml');
+  if (pomXml) {
+    const javaVerMatch = pomXml.match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>\s*([0-9.]+)\s*<\//i);
+    const hasBcPqc = /bcprov-jdk18on|org\.bouncycastle/i.test(pomXml);
+    if (javaVerMatch || hasBcPqc) {
+      const detected = javaVerMatch ? javaVerMatch[1] : 'bouncy-castle-pqc';
+      runtimes.push({
+        runtime: 'java-maven',
+        detected,
+        minPqc: matrix.java.minVersion,
+        pqcReady: (javaVerMatch ? versionGte(javaVerMatch[1], matrix.java.minVersion) : false) || hasBcPqc,
+        source: 'pom.xml',
+      });
     }
   }
 
@@ -569,8 +633,8 @@ function scanFileContent(relPath, content) {
 
     // CP-CLS-002: Static/reused GCM or CTR nonce/IV
     if (
-      /(?:createCipheriv|AESGCM|NewGCM|GCMParameterSpec|AesGcm|EVP_aes_256_gcm|encrypt)\s*\([^)]*(?:Buffer\.alloc\s*\(\s*12\s*\)|Buffer\.from\s*\(\s*['"][0-9a-fA-F]{12,}['"]|['"][0]{12,}['"]|new\s+byte\[\s*12\s*\]|b["']\\x00["']\s*\*\s*12|make\(\[\]byte,\s*12\)|\[\s*0u8\s*;\s*12\s*\])/i.test(trimmed) ||
-      /^\s*(?:const|let|var|static|final|readonly)?\s*(?:[A-Za-z0-9_.]*?(?:gcm|aes|cipher)?(?:nonce|iv)|iv|nonce)\s*(?::[^=]+)?=\s*(?:Buffer\.alloc\s*\(\s*(?:12|16)\s*\)|Buffer\.from\s*\(\s*['"][^'"]{8,}['"]|['"][0-9a-zA-Z_-]{8,}['"]|b["'](?:\\x00){4,}|b["']\\x00["']\s*\*\s*(?:12|16)|new\s+Uint8Array\s*\(\s*(?:12|16)\s*\)|new\s+byte\[\s*(?:12|16)\s*\]|\[\s*0(?:u8)?\s*;\s*(?:12|16)\s*\])/i.test(trimmed)
+      /(?:createCipheriv|AESGCM|NewGCM|GCMParameterSpec|AesGcm|EVP_aes_256_gcm|encrypt)\s*\([^)]*(?:Buffer\.alloc\s*\(\s*12(?:\s*,\s*[^)]+)?\s*\)|Buffer\.from\s*\(\s*['"][0-9a-fA-F]{12,}['"]|['"][0]{12,}['"]|new\s+byte\[\s*12\s*\]|b["']\\x00["']\s*\*\s*12|bytes\s*\(\s*12\s*\)|make\(\[\]byte,\s*12\)|\[\s*0u8\s*;\s*12\s*\])/i.test(trimmed) ||
+      /^\s*(?:const|let|var|static|final|readonly)?\s*(?:[A-Za-z0-9_.]*?(?:gcm|aes|cipher)?(?:nonce|iv)|iv|nonce)\s*(?::[^=]+)?=\s*(?:Buffer\.alloc\s*\(\s*(?:12|16)(?:\s*,\s*[^)]+)?\s*\)|Buffer\.from\s*\(\s*['"][^'"]{8,}['"]|['"][0-9a-zA-Z_-]{8,}['"]|b['"][^'"]{8,}['"]|bytes\s*\(\s*(?:12|16)\s*\)|b["'](?:\\x00){4,}|b["']\\x00["']\s*\*\s*(?:12|16)|new\s+Uint8Array\s*\(\s*(?:12|16)\s*\)|new\s+byte\[\s*(?:12|16)\s*\]|\[\s*0(?:u8)?\s*;\s*(?:12|16)\s*\])/i.test(trimmed)
     ) {
       pushHit('CP-CLS-002', lineNo, trimmed);
     }
@@ -578,17 +642,18 @@ function scanFileContent(relPath, content) {
     // CP-CLS-003: Non-CSPRNG tokens/keys/nonces/secrets
     if (
       /(?:Math\.random\s*\(|random\.(?:random|randint|choice|choices|randrange|getrandbits)\s*\(|math\/rand|new\s+(?:java\.util\.)?Random\s*\(|\brand\s*\(\s*\))/i.test(trimmed) &&
-      /(?:token|secret|key|nonce|iv|salt|session|otp|csrf|password|auth|reset|code|bearer|api[_-]?key|seed|id)/i.test(trimmed)
+      /(?:\b(?:token|secret|key|nonce|iv|salt|session|otp|csrf|password|passwd|auth|reset|bearer|api[_-]?key|seed|session[_-]?id|token[_-]?id|auth[_-]?code|verify[_-]?code|reset[_-]?code)\b|(?:token|secret|nonce|salt|session|otp|csrf|password|passwd|bearer|apiKey|authCode|verifyCode|resetCode|sessionId|tokenId|secretKey|privateKey|signingKey|encryptionKey))/i.test(trimmed)
     ) {
       pushHit('CP-CLS-003', lineNo, trimmed);
     }
 
     // CP-CLS-004: Non-constant-time MAC/signature/token comparison
+    const unquotedLine = trimmed.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""');
     if (
       !fileHasConstantTime &&
-      /(?:===|!==|==|!=|\.equals\s*\()/i.test(trimmed) &&
-      /\b(?:hmac|mac|sig|signature|digest|expectedSig|expectedMac|computedMac|expectedHmac|authTag|webhookSig|expectedToken|apiKey|secretToken|csrfToken)\b/i.test(trimmed) &&
-      !/\b(?:null|undefined|None|nil|typeof|len\(|length|""|'')\b/.test(trimmed)
+      /(?:===|!==|==|!=|\.equals\s*\()/.test(unquotedLine) &&
+      /\b(?:hmac|mac|sig|signature|digest|expectedSig|expectedMac|computedMac|expectedHmac|authTag|webhookSig|expectedToken|apiKey|secretToken|csrfToken)\b/i.test(unquotedLine) &&
+      !(/\b(?:null|undefined|None|nil|typeof|length|byteLength)\b|len\s*\(|(?:===|!==|==|!=)\s*(?:""|'')|(?:""|'')\s*(?:===|!==|==|!=)/.test(trimmed))
     ) {
       pushHit('CP-CLS-004', lineNo, trimmed);
     }
@@ -596,7 +661,7 @@ function scanFileContent(relPath, content) {
     // CP-CLS-005: MD5 / SHA-1 / un-stretched password hashes
     if (
       /(?:createHash\s*\(\s*['"](?:md5|sha1|sha-1)['"]\s*\)|hashlib\.(?:md5|sha1)\s*\(|MessageDigest\.getInstance\s*\(\s*['"](?:MD5|SHA-?1)['"]\s*\)|crypto\/(?:md5|sha1)|MD5\.Create\s*\(|SHA1\.Create\s*\(|Md5::new|Sha1::new)/i.test(trimmed) ||
-      (/(?:createHash\s*\(\s*['"]sha-?256['"]\s*\)|hashlib\.sha256\s*\()/i.test(trimmed) && /(?:password|passwd|passphrase|pwd)/i.test(trimmed))
+      (/(?:createHash\s*\(\s*['"]sha-?(?:256|384|512)['"]\s*\)|hashlib\.sha(?:256|384|512)\s*\()/i.test(trimmed) && /(?:password|passwd|passphrase|pwd)/i.test(trimmed))
     ) {
       pushHit('CP-CLS-005', lineNo, trimmed);
     }
@@ -617,7 +682,9 @@ function scanFileContent(relPath, content) {
       (
         /(?:pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss)\s*\^\s*(?:classicalSecret|ecdh_ss|x25519_ss|classical_ss)/i.test(trimmed) ||
         /(?:classicalSecret|ecdh_ss|x25519_ss|classical_ss)\s*\^\s*(?:pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss)/i.test(trimmed) ||
+        /\bxor\s*\(\s*(?:pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss|classicalSecret|ecdh_ss|x25519_ss|classical_ss)\s*,\s*(?:classicalSecret|ecdh_ss|x25519_ss|classical_ss|pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss)\s*\)/i.test(trimmed) ||
         /Buffer\.concat\s*\(\s*\[\s*(?:pqSecret|pq_ss|mlkem_ss|classicalSecret|ecdh_ss|x25519_ss)\s*,\s*(?:classicalSecret|ecdh_ss|x25519_ss|pqSecret|pq_ss|mlkem_ss)\s*\]\s*\)/i.test(trimmed) ||
+        /b['"]{2}\.join\s*\(\s*\[\s*(?:pq_ss|mlkem_ss|pqSecret|classical_ss|x25519_ss|ecdh_ss)\s*,\s*(?:classical_ss|x25519_ss|ecdh_ss|pq_ss|mlkem_ss|pqSecret)\s*\]\s*\)/i.test(trimmed) ||
         /shared_?secret\s*=\s*(?:pq_ss|mlkem_ss)\s*\+\s*(?:classical_ss|x25519_ss|ecdh_ss)/i.test(trimmed)
       )
     ) {
@@ -707,10 +774,17 @@ function computeMoscaScore(findings, siblingCtx, catalog, currentYear = 2026) {
 
 function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.1.0') {
   const seenAssets = new Map();
+  const oidByAlg = {
+    RSA: '1.2.840.113549.1.1.1',
+    'ECDSA/ECDH': '1.2.840.10045.2.1',
+    'X25519/Ed25519-ONLY': '1.3.101.110',
+  };
   for (const f of findings) {
     const key = `${f.algorithm}|${f.file}|${f.line}`;
     if (seenAssets.has(key)) continue;
     const bomRef = `crypto-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+    const oid = oidByAlg[f.algorithm];
+    const classification = f.family === 'classical' ? 'classical-implementation-bug' : 'quantum-vulnerable-classical';
     seenAssets.set(key, {
       type: 'cryptographic-asset',
       'bom-ref': bomRef,
@@ -723,11 +797,12 @@ function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.1
           classicalSecurityLevel: f.family === 'classical' ? 0 : 128,
           nistQuantumSecurityLevel: 0,
         },
-        oid: f.algorithm === 'RSA' ? '1.2.840.113549.1.1.1' : undefined,
+        ...(oid ? { oid } : {}),
       },
       properties: [
         { name: 'cipherpunk:ruleId', value: f.ruleId },
         { name: 'cipherpunk:family', value: f.family },
+        { name: 'cipherpunk:classification', value: classification },
         { name: 'cipherpunk:wave', value: String(f.wave) },
         { name: 'cipherpunk:file', value: f.file },
         { name: 'cipherpunk:line', value: String(f.line) },
@@ -886,17 +961,36 @@ function buildCryptoMarkdown(report) {
     }
   }
 
+  const exceptions = report.exceptions || { total: 0, active: 0, expired: 0, expiringSoon: 0, invalidDate: 0, items: [] };
   lines.push(
     '',
     '## Exception Register (Mandatory Expiry Dates Required)',
     '',
-    'Every temporary cryptographic exception MUST specify an owner, compensating control, and ISO-8601 `expiresAt` date (maximum 90 days for classical exceptions). Expired exceptions fail CI.',
-    '',
-    '| Exception ID | Rule | Scope | Compensating Control | Owner | expiresAt (ISO-8601) |',
-    '| --- | --- | --- | --- | --- | --- |',
-    `| EX-TEMPLATE-001 | \`CP-PQC-001\` | Example legacy partner endpoint | TLS 1.3 \`X25519MLKEM768\` at edge | security-team | \`${defaultExpiry}\` |`,
+    'Every temporary cryptographic exception MUST specify an owner, compensating control, and ISO-8601 `expiresAt` date (maximum 90 days for classical exceptions). Expired or undated exceptions fail CI.',
     ''
   );
+  if (exceptions.expired > 0 || exceptions.invalidDate > 0) {
+    lines.push(
+      `> [!WARNING] Exception gate failing: ${exceptions.expired} expired, ${exceptions.invalidDate} undated/invalid-date exception(s) detected.`,
+      ''
+    );
+  }
+  lines.push(
+    '| Exception ID | Rule | Scope | Compensating Control | Owner | expiresAt (ISO-8601) | Status |',
+    '| --- | --- | --- | --- | --- | --- | --- |'
+  );
+  if (Array.isArray(exceptions.items) && exceptions.items.length > 0) {
+    for (const ex of exceptions.items) {
+      lines.push(
+        `| ${ex.id} | \`${ex.rule}\` | ${ex.scope} | ${ex.control} | ${ex.owner} | \`${ex.expiresAt || 'MISSING'}\` | ${ex.status} |`
+      );
+    }
+  } else {
+    lines.push(
+      `| EX-TEMPLATE-001 | \`CP-PQC-001\` | Example legacy partner endpoint | TLS 1.3 \`X25519MLKEM768\` at edge | security-team | \`${defaultExpiry}\` | template |`
+    );
+  }
+  lines.push('');
   return lines.join('\n');
 }
 
@@ -905,10 +999,22 @@ function fitCompactSummaryBudget(summaryObj, maxBytes = 8192) {
   let raw = JSON.stringify(out);
   if (Buffer.byteLength(raw, 'utf8') <= maxBytes) return out;
 
-  // Progressively trim topFindings to guarantee <= 8 KiB compact JSON stdout
+  // Progressively trim topFindings, then runtimes/siblings, to guarantee <= 8 KiB compact JSON stdout
   if (Array.isArray(out.topFindings)) {
     while (out.topFindings.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
       out.topFindings = out.topFindings.slice(0, Math.max(0, out.topFindings.length - 2));
+      out.truncated = true;
+    }
+  }
+  if (Array.isArray(out.runtimes)) {
+    while (out.runtimes.length > 2 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+      out.runtimes = out.runtimes.slice(0, out.runtimes.length - 1);
+      out.truncated = true;
+    }
+  }
+  if (Array.isArray(out.siblingsDetected)) {
+    while (out.siblingsDetected.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+      out.siblingsDetected = out.siblingsDetected.slice(0, out.siblingsDetected.length - 1);
       out.truncated = true;
     }
   }
@@ -918,6 +1024,11 @@ function fitCompactSummaryBudget(summaryObj, maxBytes = 8192) {
 function scanRepository(targetDir, options = {}) {
   const startMs = Date.now();
   const absRoot = path.resolve(targetDir || '.');
+  assertNoAncestorSymlinks(absRoot, 'scan target directory');
+  const rootStat = assertNotSymlinkIfExists(absRoot, 'scan target directory');
+  if (rootStat && !rootStat.isDirectory()) {
+    throw new Error(`Scan target is not a directory: ${absRoot}`);
+  }
   const loadedCatalog = loadCatalog({ enclave: options.enclave });
   const catalog = loadedCatalog.data;
   const siblingCtx = readSiblingContext(absRoot, options);
@@ -985,6 +1096,7 @@ function scanRepository(targetDir, options = {}) {
     byRule,
     mosca,
     runtimes,
+    exceptions,
     siblingsDetected: siblingCtx.siblingsDetected,
     findings: allFindings,
   };
@@ -993,13 +1105,15 @@ function scanRepository(targetDir, options = {}) {
   const artifacts = {};
   if (options.outDir) {
     const outAbs = path.resolve(options.outDir);
+    assertNoAncestorSymlinks(outAbs, 'output directory');
+    assertNotSymlinkIfExists(outAbs, 'output directory');
     fs.mkdirSync(outAbs, { recursive: true });
     const cbomPath = path.join(outAbs, 'cbom.cdx.json');
     const sarifPath = path.join(outAbs, 'findings.sarif');
     const cryptoMdPath = path.join(outAbs, 'CRYPTO.md');
-    writeAtomicNoFollow(cbomPath, JSON.stringify(cbom, null, 2) + '\n', 'CycloneDX 1.6 CBOM', 0o644);
-    writeAtomicNoFollow(sarifPath, JSON.stringify(sarif, null, 2) + '\n', 'SARIF 2.1.0 report', 0o644);
-    writeAtomicNoFollow(cryptoMdPath, cryptoMd, 'CRYPTO.md report', 0o644);
+    writeAtomicNoFollow(cbomPath, JSON.stringify(cbom, null, 2) + '\n', 'CycloneDX 1.6 CBOM', 0o644, outAbs);
+    writeAtomicNoFollow(sarifPath, JSON.stringify(sarif, null, 2) + '\n', 'SARIF 2.1.0 report', 0o644, outAbs);
+    writeAtomicNoFollow(cryptoMdPath, cryptoMd, 'CRYPTO.md report', 0o644, outAbs);
     artifacts.cbom = cbomPath;
     artifacts.sarif = sarifPath;
     artifacts.cryptoMd = cryptoMdPath;
