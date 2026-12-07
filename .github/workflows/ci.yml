@@ -22,6 +22,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - name: Run CipherPunk Tier 1-3 test suite
         run: npm test
+      - name: Verify CipherPunk doctor (compact <= 8 KiB JSON)
+        run: node engine/cli.js doctor --json
       - name: Verify 9-harness installer dry-run
         run: node scripts/install-all.js --dry-run --json
       - name: Verify tool installer check (enclave-safe)
