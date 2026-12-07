@@ -201,3 +201,94 @@ test('buildCrossAgentHandoffs rejects uncensored inputs or invalid targets clean
   assert.throws(() => buildCrossAgentHandoffs({ target: 'bogus-agent' }), /Invalid handoff target/);
   assert.throws(() => filterFindingsByMinSeverity([], 'bogus-sev'), /Invalid minSeverity/);
 });
+
+test('end-user 3-option reporting verbosity toggle (high-only | high-med | all) works via CLI, env, persistent config, and /cipherpunk prompt hook', async () => {
+  const { normalizeReportVerbosity, verbosityToMinSeverity } = require('../engine/handoffs');
+  const { handlePrompt } = require('../hooks/prompt');
+  const tmp = makeTempDir('cp-verbosity-');
+  const crewCfg = path.join(tmp, '.crew-cfg');
+  const sessionDir = path.join(tmp, '.session-state');
+  try {
+    fs.mkdirSync(crewCfg, { recursive: true });
+    fs.mkdirSync(sessionDir, { recursive: true });
+
+    // Canonical options + natural aliases
+    assert.equal(normalizeReportVerbosity('high-only'), 'high-only');
+    assert.equal(normalizeReportVerbosity('high'), 'high-only');
+    assert.equal(normalizeReportVerbosity('high-med'), 'high-med');
+    assert.equal(normalizeReportVerbosity('high/med'), 'high-med');
+    assert.equal(normalizeReportVerbosity('all'), 'all');
+    assert.equal(verbosityToMinSeverity('high-only'), 'high');
+    assert.equal(verbosityToMinSeverity('high-med'), 'medium');
+    assert.equal(verbosityToMinSeverity('all'), 'all');
+    assert.throws(() => normalizeReportVerbosity('bogus'), /Invalid report verbosity/);
+
+    fs.writeFileSync(path.join(tmp, 'sample.js'), [
+      "const envelope = { v: 2, alg: 'aes', kid: 'k1' };",
+      "const c = crypto.createCipheriv('aes-256-ecb', k, null);",
+      "const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });",
+    ].join('\n'));
+
+    const env = {
+      ...process.env,
+      CREW_CONFIG_DIR: crewCfg,
+      CREW_SESSION_STATE_DIR: sessionDir,
+    };
+    delete env.CIPHERPUNK_REPORT_VERBOSITY;
+
+    // 1. Default is high-med
+    const st0 = JSON.parse((await runCli(['verbosity', '--json'], env)).text);
+    assert.equal(st0.verbosity, 'high-med');
+    assert.equal(st0.source, 'default');
+    assert.deepEqual(st0.options, ['high-only', 'high-med', 'all']);
+
+    // 2. Toggle persistently via CLI `verbosity high-only` -> audit obeys saved config
+    const setHigh = JSON.parse((await runCli(['verbosity', 'high-only', '--json'], env)).text);
+    assert.equal(setHigh.verbosity, 'high-only');
+    assert.equal(setHigh.minSeverity, 'high');
+    assert.equal(setHigh.saved, true);
+
+    const auditSaved = JSON.parse((await runCli(['audit', tmp, '--retention-years', '1', '--standalone', '--json'], env)).text);
+    assert.equal(auditSaved.reportVerbosity, 'high-only');
+    assert.equal(auditSaved.reportThreshold, 'high');
+    assert.equal(auditSaved.counts.mustFix, 1);
+    assert.equal(auditSaved.counts.shouldFix, 0);
+
+    // 3. Per-command --verbosity overrides saved config (high/med and all)
+    const auditHighMed = JSON.parse((await runCli(['audit', tmp, '--verbosity', 'high/med', '--retention-years', '1', '--standalone', '--json'], env)).text);
+    assert.equal(auditHighMed.reportVerbosity, 'high-med');
+    assert.equal(auditHighMed.reportThreshold, 'medium');
+    assert.equal(auditHighMed.counts.mustFix, 1);
+    assert.equal(auditHighMed.counts.shouldFix, 1);
+
+    const auditAll = JSON.parse((await runCli(['audit', tmp, '--verbosity', 'all', '--retention-years', '1', '--standalone', '--json'], env)).text);
+    assert.equal(auditAll.reportVerbosity, 'all');
+    assert.equal(auditAll.reportThreshold, 'all');
+
+    // 4. Env var CIPHERPUNK_REPORT_VERBOSITY overrides saved config without modifying disk
+    const envAll = { ...env, CIPHERPUNK_REPORT_VERBOSITY: 'all' };
+    const stEnv = JSON.parse((await runCli(['verbosity', 'status', '--json'], envAll)).text);
+    assert.equal(stEnv.verbosity, 'all');
+    assert.equal(stEnv.source, 'env');
+
+    // 5. Chat slash-command toggle via /cipherpunk verbosity ...
+    const sid = 'sess-verbosity-test';
+    const rSet = handlePrompt({ prompt: '/cipherpunk verbosity high/med', session_id: sid }, env);
+    assert.match(rSet, /Reporting verbosity set to high-med/);
+    const rStatus = handlePrompt({ prompt: '/cipherpunk status', session_id: sid }, env);
+    assert.match(rStatus, /verbosity=high-med/);
+    const rAll = handlePrompt({ prompt: '/cipherpunk verbosity all', session_id: sid }, env);
+    assert.match(rAll, /Reporting verbosity set to all/);
+    const rHighSpace = handlePrompt({ prompt: '/cipherpunk verbosity high only', session_id: sid }, env);
+    assert.match(rHighSpace, /Reporting verbosity set to high-only/);
+    const rBad = handlePrompt({ prompt: '/cipherpunk verbosity nope', session_id: sid }, env);
+    assert.match(rBad, /Unknown reporting verbosity/);
+
+    // 6. Reset restores default high-med
+    const resetRes = JSON.parse((await runCli(['verbosity', 'reset', '--json'], env)).text);
+    assert.equal(resetRes.verbosity, 'high-med');
+    assert.equal(resetRes.source, 'default');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -61,11 +61,11 @@ function emitDeny(reason) {
   process.stdout.write(JSON.stringify(payload) + '\n');
 }
 
-function rules(level = 'full', alterEgo = 'quint', readonly = false) {
+function rules(level = 'full', alterEgo = 'quint', readonly = false, reportVerbosity = 'high-med') {
   const name = alterEgo === 'quinn' ? 'Quantum Quinn' : 'Quantum Quint';
   const posture = readonly ? 'READ-ONLY (audit/verify)' : 'WRITE+READ (implement/migrate)';
   return [
-    `[CIPHERPUNK-CRYPTO] Active as ${name} (level=${level}, posture=${posture}).`,
+    `[CIPHERPUNK-CRYPTO] Active as ${name} (level=${level}, posture=${posture}, verbosity=${reportVerbosity}).`,
     'Gates: Agile & Audited | Hybrid & Verified | Cutover-Proven.',
     'Rules: Never roll custom crypto primitives; enforce {v,alg,kid} envelopes; keep /cipherpunk-audit & /cipherpunk-verify strictly read-only; never edit .ai-audit/**, .crew.json, or sibling .<peer>.json stores.',
   ].join('\n');

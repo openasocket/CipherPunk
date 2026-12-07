@@ -14,6 +14,13 @@ const {
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { checkCrewStoreJson, sanitizeText } = require('../lib/censor');
+const {
+  DEFAULT_REPORT_VERBOSITY,
+  REPORT_VERBOSITIES,
+  normalizeReportVerbosity,
+  tryNormalizeReportVerbosity,
+  verbosityToMinSeverity,
+} = require('./handoffs');
 
 const MAX_STORE_BYTES = 256 * 1024;
 const MAX_MEMORY_BYTES = 256 * 1024;
@@ -243,17 +250,18 @@ function readEnclaveMemory(env = process.env) {
   try {
     const st = assertNotSymlinkIfExists(memPath, 'enclave memory');
     if (!st || !st.isFile()) {
-      return { schemaVersion: 1, persona: 'cipherpunk', notes: {}, updatedAt: null };
+      return { schemaVersion: 1, persona: 'cipherpunk', notes: {}, preferences: {}, updatedAt: null };
     }
     const parsed = readJsonObjectBounded(memPath, MAX_MEMORY_BYTES, 'enclave memory');
     return {
       schemaVersion: 1,
       persona: 'cipherpunk',
       notes: isPlainObject(parsed.notes) ? parsed.notes : {},
+      preferences: isPlainObject(parsed.preferences) ? parsed.preferences : {},
       updatedAt: parsed.updatedAt || null,
     };
   } catch {
-    return { schemaVersion: 1, persona: 'cipherpunk', notes: {}, updatedAt: null };
+    return { schemaVersion: 1, persona: 'cipherpunk', notes: {}, preferences: {}, updatedAt: null };
   }
 }
 
@@ -267,6 +275,7 @@ function writeEnclaveMemory(memObj, env = process.env) {
     schemaVersion: 1,
     persona: 'cipherpunk',
     notes: isPlainObject(memObj.notes) ? memObj.notes : {},
+    preferences: isPlainObject(memObj.preferences) ? memObj.preferences : {},
     updatedAt: new Date().toISOString(),
   };
   const raw = JSON.stringify(payload, null, 2) + '\n';
@@ -281,6 +290,64 @@ function writeEnclaveMemory(memObj, env = process.env) {
   }
   writeAtomicNoFollow(memPath, raw, 'enclave memory', 0o600, crewDir);
   return { path: memPath, memory: payload };
+}
+
+function getReportVerbosityPreference(env = process.env) {
+  const safeEnv = env || process.env;
+  const fromEnv = tryNormalizeReportVerbosity(safeEnv.CIPHERPUNK_REPORT_VERBOSITY);
+  if (fromEnv) {
+    return {
+      verbosity: fromEnv,
+      minSeverity: verbosityToMinSeverity(fromEnv),
+      source: 'env',
+      options: [...REPORT_VERBOSITIES],
+    };
+  }
+  const mem = readEnclaveMemory(safeEnv);
+  const fromCfg = tryNormalizeReportVerbosity(mem.preferences && mem.preferences.reportVerbosity);
+  if (fromCfg) {
+    return {
+      verbosity: fromCfg,
+      minSeverity: verbosityToMinSeverity(fromCfg),
+      source: 'config',
+      options: [...REPORT_VERBOSITIES],
+    };
+  }
+  return {
+    verbosity: DEFAULT_REPORT_VERBOSITY,
+    minSeverity: verbosityToMinSeverity(DEFAULT_REPORT_VERBOSITY),
+    source: 'default',
+    options: [...REPORT_VERBOSITIES],
+  };
+}
+
+function setReportVerbosityPreference(value, env = process.env) {
+  const norm = normalizeReportVerbosity(value);
+  const mem = readEnclaveMemory(env);
+  mem.preferences = { ...(isPlainObject(mem.preferences) ? mem.preferences : {}), reportVerbosity: norm };
+  writeEnclaveMemory(mem, env);
+  return {
+    verbosity: norm,
+    minSeverity: verbosityToMinSeverity(norm),
+    source: 'config',
+    saved: true,
+    options: [...REPORT_VERBOSITIES],
+  };
+}
+
+function resetReportVerbosityPreference(env = process.env) {
+  const mem = readEnclaveMemory(env);
+  const prefs = isPlainObject(mem.preferences) ? { ...mem.preferences } : {};
+  const hadPref = Object.prototype.hasOwnProperty.call(prefs, 'reportVerbosity');
+  delete prefs.reportVerbosity;
+  mem.preferences = prefs;
+  if (hadPref) {
+    writeEnclaveMemory(mem, env);
+  }
+  return {
+    ...getReportVerbosityPreference(env),
+    reset: true,
+  };
 }
 
 function manageEnclaveMemory(action, options = {}) {
@@ -310,7 +377,8 @@ function manageEnclaveMemory(action, options = {}) {
   }
   if (act === 'reset') {
     if (!options.confirm) throw new Error('memory reset requires --confirm');
-    writeEnclaveMemory({ notes: {} }, env);
+    const prev = readEnclaveMemory(env);
+    writeEnclaveMemory({ notes: {}, preferences: prev.preferences || {} }, env);
     return { action: 'reset', count: 0 };
   }
   throw new Error(`Unknown memory action: ${action}`);
@@ -326,4 +394,7 @@ module.exports = {
   readEnclaveMemory,
   writeEnclaveMemory,
   manageEnclaveMemory,
+  getReportVerbosityPreference,
+  setReportVerbosityPreference,
+  resetReportVerbosityPreference,
 };

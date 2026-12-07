@@ -28,7 +28,7 @@ function handleSessionStart(input = {}, env = process.env) {
       }
       return '';
     }
-    return rules(act.level, act.persona || 'quint', act.readonly);
+    return rules(act.level, act.persona || 'quint', act.readonly, act.reportVerbosity);
   }
 
   // Multi-peer ensemble default: leader emits compact roster; non-leader defers (0 bytes)
@@ -40,7 +40,7 @@ function handleSessionStart(input = {}, env = process.env) {
   }
 
   // Solo baseline: emit compact context within <= 1,100 token solo budget
-  return rules('full', act.persona || 'quint', false);
+  return rules('full', act.persona || 'quint', false, act.reportVerbosity);
 }
 
 module.exports = { handleSessionStart };

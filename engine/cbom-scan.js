@@ -6,10 +6,13 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { loadCatalog } = require('./datasets');
-const { parseCryptoExceptions, writeLedger } = require('./memory');
+const { parseCryptoExceptions, writeLedger, getReportVerbosityPreference } = require('./memory');
 const {
   DEFAULT_MIN_SEVERITY,
   normalizeMinSeverity,
+  normalizeReportVerbosity,
+  verbosityToMinSeverity,
+  minSeverityToVerbosity,
   priorityTierForSeverity,
   filterFindingsByMinSeverity,
   buildCrossAgentHandoffs,
@@ -1035,7 +1038,7 @@ function computeMoscaScore(findings, siblingCtx, catalog, currentYear = 2026) {
   };
 }
 
-function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.2.2') {
+function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.2.3') {
   const seenAssets = new Map();
   const oidByAlg = {
     RSA: '1.2.840.113549.1.1.1',
@@ -1108,7 +1111,7 @@ function severityToSarifLevel(sev) {
   return 'note';
 }
 
-function buildSarif210(findings, version = '0.2.2') {
+function buildSarif210(findings, version = '0.2.3') {
   const rulesMap = new Map();
   const results = [];
 
@@ -1195,6 +1198,7 @@ function buildSarif210(findings, version = '0.2.2') {
 function buildCryptoMarkdown(report) {
   const defaultExpiry = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const reportThreshold = report.reportThreshold || DEFAULT_MIN_SEVERITY;
+  const reportVerbosity = report.reportVerbosity || minSeverityToVerbosity(reportThreshold);
   const mustFixList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'must-fix');
   const shouldFixList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'should-fix');
   const advisoryList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'advisory');
@@ -1204,7 +1208,7 @@ function buildCryptoMarkdown(report) {
     '',
     `- **Generated:** ${report.generatedAt}`,
     `- **Domain Scope:** Cryptography & its usage in applications`,
-    `- **Default Reporting Threshold:** \`${reportThreshold}\` (includes **all** Must Fix [\`critical\`/\`high\`] and Should Fix [\`medium\`] findings)`,
+    `- **Reporting Verbosity:** \`${reportVerbosity}\` (min-severity: \`${reportThreshold}\`; options: \`high-only\` | \`high-med\` [default] | \`all\`)`,
     `- **Files Scanned:** ${report.filesScanned}`,
     `- **Must Fix (\`critical\`/\`high\`):** ${mustFixList.length} | **Should Fix (\`medium\`):** ${shouldFixList.length}${advisoryList.length > 0 ? ` | **Advisory (\`low\`/\`info\`):** ${advisoryList.length}` : ''}`,
     `- **Classical Implementation Bugs (\`CP-CLS-*\`):** ${report.counts.classical}`,
@@ -1431,7 +1435,19 @@ function scanRepository(targetDir, options = {}) {
   if (scanStats.skippedBinaryFiles > 0) limitsHit.push(`skippedBinaryFiles:${scanStats.skippedBinaryFiles}`);
   if (scanStats.cycleSkipped > 0) limitsHit.push(`cycleSkipped:${scanStats.cycleSkipped}`);
 
-  const minSeverity = normalizeMinSeverity(options.minSeverity || DEFAULT_MIN_SEVERITY);
+  const pref = getReportVerbosityPreference(options.env || process.env);
+  let minSeverity;
+  let reportVerbosity;
+  if (options.minSeverity) {
+    minSeverity = normalizeMinSeverity(options.minSeverity);
+    reportVerbosity = minSeverityToVerbosity(minSeverity);
+  } else if (options.reportVerbosity) {
+    reportVerbosity = normalizeReportVerbosity(options.reportVerbosity);
+    minSeverity = verbosityToMinSeverity(reportVerbosity);
+  } else {
+    reportVerbosity = pref.verbosity;
+    minSeverity = pref.minSeverity;
+  }
   const mosca = computeMoscaScore(allFindings, siblingCtx, catalog, options.currentYear || 2026);
   for (const f of allFindings) {
     if (f.family === 'pqc' && (mosca.hndlCnsaExposed || mosca.hndlNistExposed)) {
@@ -1502,6 +1518,7 @@ function scanRepository(targetDir, options = {}) {
 
   const fullReport = {
     generatedAt,
+    reportVerbosity,
     reportThreshold: minSeverity,
     includedSeverities: filtered.includedSeverities,
     filesScanned,
@@ -1538,6 +1555,7 @@ function scanRepository(targetDir, options = {}) {
         schemaVersion: 1,
         persona: 'cipherpunk',
         generatedAt,
+        reportVerbosity,
         reportThreshold: minSeverity,
         includedSeverities: filtered.includedSeverities,
         counts,
@@ -1566,6 +1584,7 @@ function scanRepository(targetDir, options = {}) {
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'audit',
     enclave: Boolean(options.enclave),
+    reportVerbosity,
     reportThreshold: minSeverity,
     filesScanned,
     elapsedMs: fullReport.elapsedMs,

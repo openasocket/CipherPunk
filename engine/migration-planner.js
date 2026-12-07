@@ -8,11 +8,14 @@ const path = require('path');
 const { scanRepository } = require('./cbom-scan');
 const { simulateWireBudget } = require('./wire-budget');
 const {
-  DEFAULT_MIN_SEVERITY,
   normalizeMinSeverity,
+  normalizeReportVerbosity,
+  verbosityToMinSeverity,
+  minSeverityToVerbosity,
   buildCrossAgentHandoffs,
   buildHandoffsMarkdown,
 } = require('./handoffs');
+const { getReportVerbosityPreference } = require('./memory');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
 const {
   assertNoAncestorSymlinks,
@@ -267,12 +270,25 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     : 30000;
   const deadlineMs = startMs + totalBudgetMs;
 
-  const minSeverity = normalizeMinSeverity(options.minSeverity || DEFAULT_MIN_SEVERITY);
+  const pref = getReportVerbosityPreference(options.env || process.env);
+  let minSeverity;
+  let reportVerbosity;
+  if (options.minSeverity) {
+    minSeverity = normalizeMinSeverity(options.minSeverity);
+    reportVerbosity = minSeverityToVerbosity(minSeverity);
+  } else if (options.reportVerbosity) {
+    reportVerbosity = normalizeReportVerbosity(options.reportVerbosity);
+    minSeverity = verbosityToMinSeverity(reportVerbosity);
+  } else {
+    reportVerbosity = pref.verbosity;
+    minSeverity = pref.minSeverity;
+  }
   const auditBudgetMs = Math.max(1, Math.min(totalBudgetMs, Math.floor(totalBudgetMs * 0.75) || totalBudgetMs));
   const auditResult = options.auditResult || scanRepository(targetDir, {
     enclave: options.enclave,
     retentionYears: options.retentionYears,
     minSeverity,
+    reportVerbosity,
     standalone: options.standalone,
     installedPeers: options.installedPeers,
     env: options.env,
@@ -338,6 +354,7 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
       planPath,
       JSON.stringify({
         executionMode: standalone ? 'standalone' : 'ensemble',
+        reportVerbosity,
         reportThreshold: minSeverity,
         installedPeers,
         waves,
@@ -366,6 +383,7 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'plan',
+    reportVerbosity,
     reportThreshold: minSeverity,
     executionMode: standalone ? 'standalone' : 'ensemble',
     installedPeers,

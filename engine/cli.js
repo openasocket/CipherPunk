@@ -12,10 +12,21 @@ const { generateMigrationPlan } = require('./migration-planner');
 const { probeTlsEndpoint, createScopeAttestation } = require('./tls-cert-probe');
 const { runKatHarness } = require('./kat-harness');
 const { inspectDatasets, loadCatalog, isEnclaveMode } = require('./datasets');
-const { parseCryptoExceptions, readLedger, writeLedger, diffLedgers, manageEnclaveMemory } = require('./memory');
 const {
-  DEFAULT_MIN_SEVERITY,
+  parseCryptoExceptions,
+  readLedger,
+  writeLedger,
+  diffLedgers,
+  manageEnclaveMemory,
+  getReportVerbosityPreference,
+  setReportVerbosityPreference,
+  resetReportVerbosityPreference,
+} = require('./memory');
+const {
   normalizeMinSeverity,
+  normalizeReportVerbosity,
+  verbosityToMinSeverity,
+  minSeverityToVerbosity,
   normalizeHandoffTarget,
   buildCrossAgentHandoffs,
   buildHandoffsMarkdown,
@@ -41,6 +52,7 @@ function formatHelp() {
     '  wire-budget [dir] Simulate PQC wire-size impact on cookies, headers, JWTs, DB columns, and MTU',
     '  plan [dir]        Generate 4-wave zero-downtime migration plan & cross-agent handoffs (optional --emit-flashmob)',
     '  handoff [dir]     Emit <= 8 KiB censored cross-agent handoff brief for sibling Crew personas (--target <persona|all>)',
+    '  verbosity [mode]  Show or toggle reporting verbosity: high-only | high-med (default) | all | reset',
     '  probe             Attested TLS PQC group & certificate probe (--host, --port, --attestation)',
     '  attest            Create a SHA-256 signed remote TLS probe scope attestation (--human-confirmed)',
     '  kat               Run air-gapped NIST PQC catalog integrity & KAT/property verification harness',
@@ -54,7 +66,8 @@ function formatHelp() {
     '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
     '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
     '  --retention-years <n>   (audit / plan / handoff) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
-    '  --min-severity <level>  (audit / plan / handoff) Minimum severity to report: critical|high|medium|low|all (default: medium = all Must-Fix + Should-Fix)',
+    '  --verbosity <mode>      (audit / plan / handoff) Reporting verbosity: high-only | high-med (high/med, default) | all',
+    '  --min-severity <level>  (audit / plan / handoff) Explicit minimum severity override: critical|high|medium|low|all',
     '  --target <persona|all>  (handoff) Target sibling persona: all|tinfoil|edgelord|neckbeard|infrasmith|propellerhead|redline|measureup|rainmaker',
     '  --timeout-ms <ms>       (audit / wire-budget / plan / handoff) Wall-clock scan time budget in milliseconds',
     '  --standalone            (plan) Force solo CipherPunk ownership across all 4 waves',
@@ -94,7 +107,8 @@ function parseArgs(argv) {
     approvedBy: null,
     ttlDays: null,
     retentionYears: null,
-    minSeverity: DEFAULT_MIN_SEVERITY,
+    minSeverity: null,
+    reportVerbosity: null,
     handoffTarget: 'all',
     timeoutMs: null,
     catalogPath: null,
@@ -130,6 +144,8 @@ function parseArgs(argv) {
       out.ttlDays = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) {
       out.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
+    } else if (tok === '--verbosity' || tok.startsWith('--verbosity=') || tok === '--report-verbosity' || tok.startsWith('--report-verbosity=')) {
+      out.reportVerbosity = normalizeReportVerbosity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--min-severity' || tok.startsWith('--min-severity=')) {
       out.minSeverity = normalizeMinSeverity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--target' || tok.startsWith('--target=')) {
@@ -156,6 +172,8 @@ function parseArgs(argv) {
   if (out.command === 'memory') {
     out.subcommand = positionals[1] || 'status';
     if (positionals[2]) out.target = positionals[2];
+  } else if (out.command === 'verbosity') {
+    out.subcommand = positionals[1] || 'status';
   } else if (positionals.length > 1) {
     out.target = positionals[1];
   }
@@ -333,12 +351,21 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
   const enclave = isEnclaveMode({ enclave: opts.enclave }, env);
   let payload;
 
+  const pref = getReportVerbosityPreference(env);
+  const resolvedMinSeverity = opts.minSeverity
+    ? normalizeMinSeverity(opts.minSeverity)
+    : (opts.reportVerbosity ? verbosityToMinSeverity(opts.reportVerbosity) : pref.minSeverity);
+  const resolvedVerbosity = opts.minSeverity
+    ? minSeverityToVerbosity(resolvedMinSeverity)
+    : (opts.reportVerbosity || pref.verbosity);
+
   if (opts.command === 'audit') {
     const res = scanRepository(opts.target, {
       outDir: opts.outDir,
       enclave,
       retentionYears: opts.retentionYears,
-      minSeverity: opts.minSeverity,
+      minSeverity: resolvedMinSeverity,
+      reportVerbosity: resolvedVerbosity,
       standalone: opts.standalone,
       writeStore: opts.writeStore,
       env,
@@ -358,7 +385,8 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       outDir: opts.outDir,
       enclave,
       retentionYears: opts.retentionYears,
-      minSeverity: opts.minSeverity,
+      minSeverity: resolvedMinSeverity,
+      reportVerbosity: resolvedVerbosity,
       standalone: opts.standalone,
       emitFlashmob: opts.emitFlashmob,
       host: opts.host || 'antigravity',
@@ -373,7 +401,8 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     const scanRes = scanRepository(absTarget, {
       enclave,
       retentionYears: opts.retentionYears,
-      minSeverity: opts.minSeverity,
+      minSeverity: resolvedMinSeverity,
+      reportVerbosity: resolvedVerbosity,
       standalone: opts.standalone,
       env,
       maxDurationMs: auditBudgetMs,
@@ -396,7 +425,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       exceptions: scanRes.exceptions,
       installedPeers: ensemble.installedPeers,
       target: opts.handoffTarget,
-      minSeverity: opts.minSeverity,
+      minSeverity: resolvedMinSeverity,
       targetDir: absTarget,
     });
     const artifacts = {};
@@ -420,6 +449,22 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       enclave,
       ...(Object.keys(artifacts).length > 0 ? { artifacts } : {}),
     }, MAX_STDOUT_JSON_BYTES);
+  } else if (opts.command === 'verbosity') {
+    const action = String(opts.subcommand || 'status').trim().toLowerCase();
+    let res;
+    if (action === 'status' || action === 'get' || action === 'show') {
+      res = getReportVerbosityPreference(env);
+    } else if (action === 'reset' || action === 'clear') {
+      res = resetReportVerbosityPreference(env);
+    } else {
+      res = setReportVerbosityPreference(action, env);
+    }
+    payload = {
+      persona: 'cipherpunk',
+      wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+      mode: 'verbosity',
+      ...res,
+    };
   } else if (opts.command === 'probe') {
     payload = await probeTlsEndpoint({
       host: opts.host || '127.0.0.1',

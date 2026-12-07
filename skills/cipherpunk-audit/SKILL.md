@@ -1,7 +1,7 @@
 ---
 name: cipherpunk-audit
 description: "Read-only classical+PQC CBOM/SARIF audit, Mosca HNDL risk, and wire-budget scan. Never edits application source code."
-argument-hint: "[target-dir] [--out <dir>] [--enclave]"
+argument-hint: "[target-dir] [--out <dir>] [--verbosity high-only|high-med|all] [--enclave]"
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,7 @@ You are running `/cipherpunk-audit` in **strictly READ-ONLY** mode. Do **not** m
 
 ## Procedure
 
-1. Run the zero-dependency deterministic scanner (defaults to `--min-severity medium`, reporting **all** Critical/High Must-Fix and Medium Should-Fix findings):
+1. Run the zero-dependency deterministic scanner (defaults to `--verbosity high-med`, reporting **all** Critical/High Must-Fix and Medium Should-Fix findings; toggleable to `high-only`, `high-med`, or `all` via `--verbosity`, `/cipherpunk verbosity`, or `CIPHERPUNK_REPORT_VERBOSITY`):
    ```bash
    node engine/cli.js audit <target-dir> --json --out .local/cipherpunk
    ```

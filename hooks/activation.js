@@ -6,6 +6,11 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { isPlainObject, readRegularFileBounded, writeAtomicNoFollow } = require('../lib/fs-safe');
+const {
+  tryNormalizeReportVerbosity,
+  DEFAULT_REPORT_VERBOSITY,
+} = require('../engine/handoffs');
+const { getReportVerbosityPreference } = require('../engine/memory');
 
 const VALID_LEVELS = new Set(['lite', 'full', 'paranoid']);
 const MAX_STATE_BYTES = 64 * 1024;
@@ -70,6 +75,11 @@ function writePersonaSessionState(personaId, sessionId, patch, env = process.env
   if (patch && patch.level) next.level = normalizeLevel(patch.level) || prev.level || 'full';
   if (patch && patch.persona) next.persona = normalizeAlterEgo(patch.persona) || prev.persona || 'quint';
   if (patch && typeof patch.readonly === 'boolean') next.readonly = patch.readonly;
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'reportVerbosity')) {
+    const normVerb = tryNormalizeReportVerbosity(patch.reportVerbosity);
+    if (normVerb) next.reportVerbosity = normVerb;
+    else delete next.reportVerbosity;
+  }
   personas[personaId] = next;
 
   const updated = {
@@ -95,39 +105,47 @@ function resolveAlterEgo(sessionEntry, env = process.env) {
   return fromEnv || 'quint';
 }
 
+function resolveReportVerbosity(sessionEntry, env = process.env) {
+  const safe = env || process.env;
+  const fromSession = sessionEntry && tryNormalizeReportVerbosity(sessionEntry.reportVerbosity);
+  if (fromSession) return fromSession;
+  return getReportVerbosityPreference(safe).verbosity || DEFAULT_REPORT_VERBOSITY;
+}
+
 function resolveActivation(personaId = 'cipherpunk', sessionId = '', env = process.env) {
   const safe = env || process.env;
   const st = readUnifiedSessionState(sessionId, safe);
   const entry = isPlainObject(st.personas) && isPlainObject(st.personas[personaId]) ? st.personas[personaId] : null;
   const persona = resolveAlterEgo(entry, safe);
+  const reportVerbosity = resolveReportVerbosity(entry, safe);
 
   const envLevel = normalizeLevel(safe.CIPHERPUNK_LEVEL);
   if (envLevel === 'off') {
-    return { active: false, mode: 'off', level: 'off', persona, readonly: false };
+    return { active: false, mode: 'off', level: 'off', persona, reportVerbosity, readonly: false };
   }
   const activeEnv = String(safe.CREW_ACTIVE_PERSONA || safe.CREW_SOLO_PERSONA || '').trim().toLowerCase();
   if (activeEnv === personaId) {
-    return { active: true, mode: 'env', level: envLevel || 'full', persona, readonly: false };
+    return { active: true, mode: 'env', level: envLevel || 'full', persona, reportVerbosity, readonly: false };
   }
   if (envLevel && envLevel !== 'off') {
-    return { active: true, mode: 'env', level: envLevel, persona, readonly: false };
+    return { active: true, mode: 'env', level: envLevel, persona, reportVerbosity, readonly: false };
   }
   if (safe.CIPHERPUNK_AUTO_ACTIVATE === '1' || safe.CREW_EAGER_LOAD === '1') {
-    return { active: true, mode: 'env', level: 'full', persona, readonly: false };
+    return { active: true, mode: 'env', level: 'full', persona, reportVerbosity, readonly: false };
   }
   if (st.oneshot && st.oneshot.persona === personaId) {
-    return { active: true, mode: 'one-shot', level: st.oneshot.level || 'full', persona, readonly: Boolean(st.oneshot.readonly) };
+    return { active: true, mode: 'one-shot', level: st.oneshot.level || 'full', persona, reportVerbosity, readonly: Boolean(st.oneshot.readonly) };
   }
   if (entry && entry.enabled === false) {
-    return { active: false, mode: 'off', level: 'off', persona, readonly: false };
+    return { active: false, mode: 'off', level: 'off', persona, reportVerbosity, readonly: false };
   }
   if (entry && entry.enabled === true) {
-    return { active: true, mode: 'persona', level: entry.level || 'full', persona, readonly: Boolean(entry.readonly) };
+    return { active: true, mode: 'persona', level: entry.level || 'full', persona, reportVerbosity, readonly: Boolean(entry.readonly) };
   }
   if (st.crewEnabled === true || safe.CREW_ENABLED === '1') {
-    return { active: true, mode: 'crew', level: st.crewLevel || 'full', persona, readonly: false };
+    return { active: true, mode: 'crew', level: st.crewLevel || 'full', persona, reportVerbosity, readonly: false };
   }
-  return { active: false, mode: 'standby', level: 'off', persona, readonly: false };
+  return { active: false, mode: 'standby', level: 'off', persona, reportVerbosity, readonly: false };
 }
 
 module.exports = {
@@ -138,5 +156,6 @@ module.exports = {
   readUnifiedSessionState,
   writePersonaSessionState,
   resolveAlterEgo,
+  resolveReportVerbosity,
   resolveActivation,
 };

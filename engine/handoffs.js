@@ -15,7 +15,43 @@ const {
 } = require('../lib/censor');
 
 const DEFAULT_MIN_SEVERITY = 'medium';
+const DEFAULT_REPORT_VERBOSITY = 'high-med';
 const MAX_HANDOFF_BYTES = 8192;
+
+const REPORT_VERBOSITIES = Object.freeze(['high-only', 'high-med', 'all']);
+const REPORT_VERBOSITY_ALIASES = Object.freeze({
+  'high-only': 'high-only',
+  high_only: 'high-only',
+  highonly: 'high-only',
+  high: 'high-only',
+  'must-fix': 'high-only',
+  mustfix: 'high-only',
+  'high-med': 'high-med',
+  'high/med': 'high-med',
+  high_med: 'high-med',
+  highmed: 'high-med',
+  medium: 'high-med',
+  med: 'high-med',
+  default: 'high-med',
+  'must-and-should': 'high-med',
+  all: 'all',
+  low: 'all',
+  info: 'all',
+  verbose: 'all',
+  everything: 'all',
+});
+const VERBOSITY_TO_MIN_SEVERITY = Object.freeze({
+  'high-only': 'high',
+  'high-med': 'medium',
+  all: 'all',
+});
+const MIN_SEVERITY_TO_VERBOSITY = Object.freeze({
+  critical: 'high-only',
+  high: 'high-only',
+  medium: 'high-med',
+  low: 'all',
+  all: 'all',
+});
 
 const SEVERITY_RANK = Object.freeze({
   critical: 4,
@@ -135,6 +171,33 @@ function normalizeMinSeverity(raw) {
     throw new Error(`Invalid minSeverity "${sanitizeText(raw, 32)}". Expected one of: ${VALID_MIN_SEVERITIES.join(', ')}`);
   }
   return val;
+}
+
+function normalizeReportVerbosity(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  if (!key) return DEFAULT_REPORT_VERBOSITY;
+  if (Object.prototype.hasOwnProperty.call(REPORT_VERBOSITY_ALIASES, key)) {
+    return REPORT_VERBOSITY_ALIASES[key];
+  }
+  throw new Error(`Invalid report verbosity "${sanitizeText(raw, 32)}". Expected one of: high-only, high-med (high/med), all`);
+}
+
+function tryNormalizeReportVerbosity(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(REPORT_VERBOSITY_ALIASES, key)
+    ? REPORT_VERBOSITY_ALIASES[key]
+    : null;
+}
+
+function verbosityToMinSeverity(verbosity) {
+  const norm = normalizeReportVerbosity(verbosity);
+  return VERBOSITY_TO_MIN_SEVERITY[norm];
+}
+
+function minSeverityToVerbosity(minSeverity) {
+  const norm = normalizeMinSeverity(minSeverity);
+  return MIN_SEVERITY_TO_VERBOSITY[norm] || DEFAULT_REPORT_VERBOSITY;
 }
 
 function normalizeHandoffTarget(raw) {
@@ -469,6 +532,7 @@ function buildCrossAgentHandoffs({
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     scope: 'cryptography-and-application-usage',
+    reportVerbosity: minSeverityToVerbosity(filtered.minSeverity),
     minSeverity: filtered.minSeverity,
     includedSeverities: filtered.includedSeverities,
     targetFilter: normTarget,
@@ -494,11 +558,12 @@ function buildCrossAgentHandoffs({
 function buildHandoffsMarkdown(bundle, { headingLevel = 1 } = {}) {
   const h = '#'.repeat(Math.max(1, Math.min(3, headingLevel)));
   const sub = '#'.repeat(Math.max(2, Math.min(4, headingLevel + 1)));
+  const verbosityLabel = bundle.reportVerbosity || minSeverityToVerbosity(bundle.minSeverity);
   const lines = [
     `${h} Cross-Agent Cryptographic Handoffs`,
     '',
     `- **Scope:** Cryptography & application usage (CipherPunk owns crypto boundaries/primitives/envelopes/KAT; relevant downstream impact is handed off to sibling Crew agents).`,
-    `- **Reporting Threshold:** \`${bundle.minSeverity}\` (includes **all** Must Fix [\`critical\`/\`high\`] and Should Fix [\`medium\`] findings).`,
+    `- **Reporting Verbosity:** \`${verbosityLabel}\` (min-severity: \`${bundle.minSeverity}\`; options: \`high-only\` | \`high-med\` [default] | \`all\`).`,
     `- **Execution Context:** \`${bundle.executionContext}\`${bundle.flashmob ? ` (active board: \`${bundle.flashmob.boardRel}\`)` : ''}`,
     '',
   ];
@@ -569,6 +634,10 @@ function fitHandoffBriefBudget(bundle, maxBytes = MAX_HANDOFF_BYTES) {
 
 module.exports = {
   DEFAULT_MIN_SEVERITY,
+  DEFAULT_REPORT_VERBOSITY,
+  REPORT_VERBOSITIES,
+  VERBOSITY_TO_MIN_SEVERITY,
+  MIN_SEVERITY_TO_VERBOSITY,
   MAX_HANDOFF_BYTES,
   SEVERITY_RANK,
   VALID_MIN_SEVERITIES,
@@ -576,6 +645,10 @@ module.exports = {
   VALID_HANDOFF_TARGETS,
   TARGET_META,
   normalizeMinSeverity,
+  normalizeReportVerbosity,
+  tryNormalizeReportVerbosity,
+  verbosityToMinSeverity,
+  minSeverityToVerbosity,
   normalizeHandoffTarget,
   priorityTierForSeverity,
   priorityLabelForSeverity,

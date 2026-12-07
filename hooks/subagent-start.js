@@ -1,7 +1,7 @@
 'use strict';
 // Zero-byte standby SubagentStart hook for CipherPunk (hooks/subagent-start.js).
 
-const { normalizeAlterEgo } = require('./activation');
+const { normalizeAlterEgo, resolveReportVerbosity } = require('./activation');
 const { readInput, emitContext, rules } = require('./lib');
 
 function handleSubagentStart(input = {}, env = process.env) {
@@ -11,7 +11,7 @@ function handleSubagentStart(input = {}, env = process.env) {
   if (!agentType.includes('cipherpunk')) return '';
   const persona = normalizeAlterEgo(safe.CIPHERPUNK_PERSONA) || 'quint';
   const readonly = agentType.includes('verifier') || agentType.includes('audit');
-  return rules('full', persona, readonly);
+  return rules('full', persona, readonly, resolveReportVerbosity(null, safe));
 }
 
 module.exports = { handleSubagentStart };

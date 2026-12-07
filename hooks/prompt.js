@@ -10,6 +10,12 @@ const {
   resolveActivation,
 } = require('./activation');
 const { readInput, emitContext, rules } = require('./lib');
+const { tryNormalizeReportVerbosity } = require('../engine/handoffs');
+const {
+  getReportVerbosityPreference,
+  setReportVerbosityPreference,
+  resetReportVerbosityPreference,
+} = require('../engine/memory');
 
 function parseCommand(raw) {
   const text = String(raw || '').trim();
@@ -33,6 +39,19 @@ function parseCommand(raw) {
   if (first === 'on' || first === 'enable') return { type: 'enable', level: 'full' };
   if (first === 'status') return { type: 'status' };
   if (first === 'help') return { type: 'help' };
+  if (first === 'verbosity' || first === 'report') {
+    const rawArg = tokens.slice(1).join(' ').trim().toLowerCase();
+    if (!rawArg || rawArg === 'status' || rawArg === 'show' || rawArg === 'get') {
+      return { type: 'verbosity', action: 'status' };
+    }
+    if (rawArg === 'reset' || rawArg === 'clear') {
+      return { type: 'verbosity', action: 'reset' };
+    }
+    const candidate = rawArg === 'high only' ? 'high-only' : (rawArg === 'high med' ? 'high-med' : rawArg);
+    const norm = tryNormalizeReportVerbosity(candidate);
+    if (norm) return { type: 'verbosity', action: 'set', verbosity: norm };
+    return { type: 'verbosity', action: 'invalid', raw: rawArg };
+  }
   if (first === 'persona' && tokens[1]) {
     const ego = normalizeAlterEgo(tokens[1]);
     if (ego) return { type: 'alter-ego', persona: ego, hasPrompt: tokens.length > 2 };
@@ -68,10 +87,27 @@ function handlePrompt(input = {}, env = process.env) {
   }
   if (parsed.type === 'status') {
     const egoName = currentPersona === 'quinn' ? 'Quantum Quinn' : 'Quantum Quint';
-    return `[CIPHERPUNK-CRYPTO] Status: active=${curAct.active} mode=${curAct.mode} level=${curAct.level} persona=${egoName} readonly=${curAct.readonly}.`;
+    return `[CIPHERPUNK-CRYPTO] Status: active=${curAct.active} mode=${curAct.mode} level=${curAct.level} persona=${egoName} verbosity=${curAct.reportVerbosity} readonly=${curAct.readonly}.`;
+  }
+  if (parsed.type === 'verbosity') {
+    if (parsed.action === 'status') {
+      const pref = getReportVerbosityPreference(env);
+      return `[CIPHERPUNK-CRYPTO] Reporting verbosity: ${curAct.reportVerbosity} (saved=${pref.verbosity}, source=${pref.source}). Options: high-only | high-med (default) | all.`;
+    }
+    if (parsed.action === 'reset') {
+      const res = resetReportVerbosityPreference(env);
+      writePersonaSessionState('cipherpunk', sid, { reportVerbosity: null }, env);
+      return `[CIPHERPUNK-CRYPTO] Reporting verbosity reset to ${res.verbosity} (min-severity=${res.minSeverity}). Options: high-only | high-med | all.`;
+    }
+    if (parsed.action === 'set') {
+      const res = setReportVerbosityPreference(parsed.verbosity, env);
+      writePersonaSessionState('cipherpunk', sid, { reportVerbosity: res.verbosity }, env);
+      return `[CIPHERPUNK-CRYPTO] Reporting verbosity set to ${res.verbosity} (min-severity=${res.minSeverity}). Options: high-only | high-med | all.`;
+    }
+    return `[CIPHERPUNK-CRYPTO] Unknown reporting verbosity "${parsed.raw}". Choose one of: high-only | high-med (high/med) | all.`;
   }
   if (parsed.type === 'help') {
-    return '[CIPHERPUNK-CRYPTO] Triggers: /cipherpunk [on|off|lite|full|paranoid|quint|quinn|status], /cipherpunk-audit (RO), /cipherpunk-plan, /cipherpunk-implement (RW), /cipherpunk-verify (RO), /cipherpunk-memory.';
+    return '[CIPHERPUNK-CRYPTO] Triggers: /cipherpunk [on|off|lite|full|paranoid|quint|quinn|verbosity <high-only|high-med|all>|status], /cipherpunk-audit (RO), /cipherpunk-plan, /cipherpunk-implement (RW), /cipherpunk-verify (RO), /cipherpunk-memory.';
   }
   if (parsed.type === 'alter-ego') {
     const patch = { persona: parsed.persona };
@@ -81,15 +117,15 @@ function handlePrompt(input = {}, env = process.env) {
       patch.readonly = false;
     }
     writePersonaSessionState('cipherpunk', sid, patch, env);
-    if (parsed.hasPrompt) return rules(patch.oneShotLevel, parsed.persona, false);
+    if (parsed.hasPrompt) return rules(patch.oneShotLevel, parsed.persona, false, curAct.reportVerbosity);
     return `[CIPHERPUNK-CRYPTO] Alter-ego switched to ${parsed.persona === 'quinn' ? 'Quantum Quinn' : 'Quantum Quint'}.`;
   }
   if (parsed.type === 'enable') {
     writePersonaSessionState('cipherpunk', sid, { enabled: true, level: parsed.level, oneShot: false, readonly: false }, env);
-    return rules(parsed.level, currentPersona, false);
+    return rules(parsed.level, currentPersona, false, curAct.reportVerbosity);
   }
   writePersonaSessionState('cipherpunk', sid, { oneShot: true, oneShotLevel: 'full', readonly: Boolean(parsed.readonly) }, env);
-  return rules('full', currentPersona, Boolean(parsed.readonly));
+  return rules('full', currentPersona, Boolean(parsed.readonly), curAct.reportVerbosity);
 }
 
 module.exports = { parseCommand, handlePrompt };
