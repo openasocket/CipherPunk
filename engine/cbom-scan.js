@@ -876,7 +876,7 @@ function buildSarif210(findings, version = '0.1.0') {
       ruleId: f.ruleId,
       level,
       message: {
-        text: sanitizeText(`${f.title} (${f.algorithm}) — ${f.remediation}`, 500),
+        text: sanitizeText(`[${f.ruleId}] ${f.title} (${f.algorithm}) — ${f.remediation}`, 500),
       },
       partialFingerprints: {
         primaryLocationLineHash: fp,
