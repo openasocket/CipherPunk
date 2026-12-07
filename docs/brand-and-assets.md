@@ -13,12 +13,13 @@
 
 ## 2. Visual Language & WCAG Contrast Spec (Co-Designed with Hipster)
 
-CipherPunk pairs the Crew Universe's cohesive **monochrome hand-inked comic / 45° Ben-Day halftone bust** portrait grammar with **precision-instrument obsidian engineering cards** (flat `#0b0f17` / `#141c2b` surfaces, crisp `1.5px` rim strokes, zero blurry neon slop):
+CipherPunk pairs the Crew Universe's cohesive **monochrome hand-inked comic / 45° Ben-Day halftone bust** portrait grammar with **borderless full-bleed obsidian engineering surfaces** (flat `#0b0f17` / `#0d1117` / `#141c2b` surfaces, neutral `1px` `#1e293b` structural hairlines, **zero colored borders on any image, icon, badge, seal, or card**, zero blurry neon slop):
 
 - **Light Polarity Portraits (`quint.png`, `quinn.png`, `hero-dual.png`):** Pure transparent RGBA (`alpha = 0` outside the black ink bust contour and orbiting Crew tri-dot ink clusters, solid `#ffffff` interior skin/highlights) so portraits render cleanly on `#ffffff` pages, `#f6f8fa` GitHub tables, and light web cards with zero white cutout halos.
-- **Dark Polarity & Die-Cut Stickers (`*-dark.png`, `*-sticker.png`, `hero-dual-dark.png`):** Smooth hand-inked **white die-cut vinyl contour** enveloping both the bust and orbiting Crew tri-dot ink clusters on transparent RGBA with **~9.5% uniform outer safe padding**, preventing clipping inside `border-radius: 50%` circular avatars in `thecrewis.here` and the Crew Tauri desktop app.
-- **Color Palette & Verified Contrast:**
-  - Obsidian Stage: `#0b0f17` · Card Surface: `#141c2b` · Rim Stroke: `#1b4d5c` / `#00f0b5`
+- **Dark Polarity Surfaces (`*-dark.png`, `hero-dual-dark.png`):** Edge-to-edge solid `#0d1117` canvas (blending seamlessly into GitHub Dark, matching `TinFoil`, `RedLine`, `InfraSmith`, and `DealMaker`) with a pure `#ffffff` smooth Euclidean die-cut vinyl contour (`15px` radius at `1024×1024`) and zero grey outer hairline.
+- **Transparent Die-Cut Stickers (`quint-sticker.png`, `quinn-sticker.png`):** Transparent RGBA (`alpha = 0`) with pure `#ffffff` smooth Euclidean vinyl contour and **~10% uniform outer safe padding**, preventing clipping inside `border-radius: 50%` circular avatars in `thecrewis.here` and the Crew Tauri desktop app (`personaAssets.ts`).
+- **Color Palette & Verified Contrast (Color Strictly on Interior Text, Checkmarks & Micro-Glyphs — Never Outer Borders):**
+  - Obsidian Stage: `#0b0f17` / `#0d1117` · Card Surface: `#141c2b` · Neutral Structural Rule: `#1e293b` (never colored outer strokes)
   - Emerald-Cyan Primary Accent (`#00f0b5`): **12.9:1 (AAA)** on `#0b0f17` / **11.5:1 (AAA)** on `#141c2b` — dark surfaces only (never on white)
   - Sky Secondary Accent (`#38bdf8`): **8.95:1 (AAA)** on `#0b0f17` / **7.97:1 (AAA)** on `#141c2b` — dark surfaces only
   - Light-Mode Shields & Badge Text: `#047857` (5.3:1 AA) / `#0369a1` (5.8:1 AA) / `#0f766e` (5.4:1 AA) paired with `#0b0f17` label fills
@@ -31,20 +32,20 @@ Ready for direct ingestion by **GitHub README**, **`thecrewis.here`**, the **Cre
 
 | Asset | Format & Dimensions | Consumer Surface |
 | :--- | :--- | :--- |
-| `assets/quint.png` · `assets/quint-dark.png` · `assets/quint-sticker.png` | PNG `1024×1024` (RGBA) | Quantum Quint portraits (light, dark, Crew app / `thecrewis.here` sticker) |
-| `assets/quinn.png` · `assets/quinn-dark.png` · `assets/quinn-sticker.png` | PNG `1024×1024` (RGBA) | Quantum Quinn portraits (light, dark, Crew app / `thecrewis.here` sticker) |
-| `assets/logo.png` · `assets/logo-dark.png` | PNG `1024×1024` (RGBA) | Default persona emblem aliases (mirrors `quint*.png`) |
-| `assets/logo-quint.png` · `assets/logo-quint-dark.png` | PNG `1024×1024` (RGBA) | Explicit Quint emblem aliases |
-| `assets/logo-quinn.png` · `assets/logo-quinn-dark.png` | PNG `1024×1024` (RGBA) | Explicit Quinn emblem aliases |
-| `assets/hero-dual.png` · `assets/hero-dual-dark.png` | PNG `1600×760` (RGBA) | Dual-persona banner (`thecrewis.here/cipherpunk`, README, Crew app) |
-| `assets/hero.png` | PNG `1376×768` (RGB) | Precision-instrument dual-persona dark Hero Card |
-| `assets/social-card.png` | PNG `1376×768` (RGB) | GitHub OpenGraph & social preview card |
-| `assets/gates.png` | PNG `1376×768` (RGB) | 3 Non-Negotiable Gates visual architecture diagram |
-| `assets/pipeline.png` | PNG `1376×768` (RGB) | Zero-Downtime 4-Wave Migration + Crew Mesh diagram |
-| `assets/badge.svg` · `assets/badge-light.svg` · `assets/badge-dark.png` · `assets/badge.png` | SVG `456×28` · `@2x` PNG `912×56` | Header verification badge (vector + crisp `@2x` raster for GitHub `camo`) |
-| `assets/seal.svg` · `assets/seal-quinn.svg` · `assets/seal.png` · `assets/seal-quinn.png` | SVG `256×256` · `@2x` PNG `760×364` | Cryptographic verification seals for reports & README alter-ego cards |
-| `assets/cipherpunk.svg` | SVG `128×128` | Hex-lattice geometric mark for `16–32px` favicons & compact Tauri dock |
-| `assets/favicon.ico` + `assets/icons/*.png` + `assets/icons/{quint,quinn}.svg` | ICO (16/32/48) · PNG `16/32/48/64/128/180/192/256/512/1024` · SVG `128×128` | Web favicons, Apple touch icon (`180×180`), PWA/app/Tauri/desktop squircle icons (`64..1024`), persona-specific `icon-{quint,quinn}-512.png` |
+| `assets/quint.png` · `assets/quint-dark.png` · `assets/quint-sticker.png` | PNG `1024×1024` (RGBA light/sticker · RGB `#0d1117` dark) | Elder Quantum Quint portraits (light, dark, Crew app / `thecrewis.here` sticker) |
+| `assets/quinn.png` · `assets/quinn-dark.png` · `assets/quinn-sticker.png` | PNG `1024×1024` (RGBA light/sticker · RGB `#0d1117` dark) | Elder Quantum Quinn portraits (light, dark, Crew app / `thecrewis.here` sticker) |
+| `assets/logo.png` · `assets/logo-dark.png` | PNG `1024×1024` (RGBA light · RGB `#0d1117` dark) | Default persona emblem aliases (mirrors `quint*.png`) |
+| `assets/logo-quint.png` · `assets/logo-quint-dark.png` | PNG `1024×1024` (RGBA light · RGB `#0d1117` dark) | Explicit Quint emblem aliases |
+| `assets/logo-quinn.png` · `assets/logo-quinn-dark.png` | PNG `1024×1024` (RGBA light · RGB `#0d1117` dark) | Explicit Quinn emblem aliases |
+| `assets/hero-dual.png` · `assets/hero-dual-dark.png` | PNG `1600×760` (RGBA light · RGB `#0d1117` dark) | Primary README & `thecrewis.here/cipherpunk` dual-persona Elders banner |
+| `assets/hero.png` | PNG `1376×768` (RGB, borderless full-bleed) | Full-bleed dark Hero Card for web/releases (zero colored border) |
+| `assets/social-card.png` | PNG `1376×768` (RGB, borderless full-bleed) | GitHub OpenGraph & social preview card (zero colored borders) |
+| `assets/gates.png` | PNG `1376×768` (RGB, borderless full-bleed) | 3 Non-Negotiable Gates visual architecture diagram |
+| `assets/pipeline.png` | PNG `1376×768` (RGB, borderless full-bleed) | Zero-Downtime 4-Wave Migration + Crew Mesh diagram (neutral card rules) |
+| `assets/badge.svg` · `assets/badge-light.svg` · `assets/badge-dark.png` · `assets/badge.png` | SVG `456×28` · `@2x` PNG `912×56` | Borderless Elder Quint verification badges (1:1 SVG/PNG parity, neutral `#1e293b` hairline) |
+| `assets/seal.svg` · `assets/seal-quinn.svg` · `assets/seal.png` · `assets/seal-quinn.png` | SVG `380×182` · `@2x` PNG `760×364` | Borderless Elder Quint & Elder Quinn cryptographic verification seals (1:1 SVG/PNG parity) |
+| `assets/cipherpunk.svg` | SVG `128×128` (`stroke="none"`) | Borderless hex-lattice geometric fallback mark |
+| `assets/favicon.ico` · `assets/icons/icon.icns` · `assets/icons/apple-touch-icon.png` · `assets/icons/icon-{16,32,48,64,128,192,256,512,1024}.png` · `assets/icons/favicon-{16,32,48}x{16,32,48}.png` · `assets/icons/icon-{quint,quinn}-{512,1024}.png` · `assets/icons/{quint,quinn}.svg` | ICO (`16/32/48`) · macOS ICNS · Full-bleed `180×180` Apple Touch · Borderless squircle PNGs (`16..1024`, dot-free `<=64px`) · Borderless SVGs (`128×128`) | Complete web, iOS, Android/PWA, macOS, Tauri, and Crew app icon suite (zero colored borders) |
 
 ### Packaging & Sync Distribution
 

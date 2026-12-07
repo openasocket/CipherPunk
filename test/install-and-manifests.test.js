@@ -202,6 +202,8 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
     ['assets/badge-dark.png', 912, 56],
     ['assets/seal.png', 760, 364],
     ['assets/seal-quinn.png', 760, 364],
+    ['assets/icons/icon-quint-1024.png', 1024, 1024],
+    ['assets/icons/icon-quinn-1024.png', 1024, 1024],
     ['assets/icons/icon-quint-512.png', 512, 512],
     ['assets/icons/icon-quinn-512.png', 512, 512],
     ['assets/icons/icon-1024.png', 1024, 1024],
@@ -211,6 +213,9 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
     ['assets/icons/apple-touch-icon.png', 180, 180],
     ['assets/icons/icon-128.png', 128, 128],
     ['assets/icons/icon-64.png', 64, 64],
+    ['assets/icons/icon-48.png', 48, 48],
+    ['assets/icons/icon-32.png', 32, 32],
+    ['assets/icons/icon-16.png', 16, 16],
     ['assets/icons/favicon-48x48.png', 48, 48],
     ['assets/icons/favicon-32x32.png', 32, 32],
     ['assets/icons/favicon-16x16.png', 16, 16],
@@ -222,6 +227,7 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
   }
 
   assert.ok(fs.existsSync(path.join(ROOT, 'assets/favicon.ico')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'assets/icons/icon.icns')));
   for (const svgRel of [
     'assets/cipherpunk.svg',
     'assets/badge.svg',

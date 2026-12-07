@@ -17,7 +17,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
       <source media="(prefers-color-scheme: light)" srcset="assets/badge.png">
-      <img src="assets/badge-dark.png" width="456" height="28" alt="CipherPunk Verified · Agile &amp; Audited · Hybrid · Cutover-Proven">
+      <img src="assets/badge.png" width="456" height="28" alt="CipherPunk Verified · Agile &amp; Audited · Hybrid · Cutover-Proven">
     </picture>
   </a>
 </p>
@@ -32,7 +32,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" width="880" alt="CipherPunk Precision Instrument Hero Card — Quantum Quint and Quantum Quinn with the 3 Non-Negotiable Gates">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dual-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-dual.png">
+    <img src="assets/hero-dual.png" width="880" alt="CipherPunk Switchable Personas: Quantum Quint and Quantum Quinn">
+  </picture>
 </p>
 
 <p align="center">
@@ -44,7 +48,7 @@
 | :---: | :---: |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/quint-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/quint.png"><img src="assets/quint.png" width="200" alt="Quantum Quint — CipherPunk"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/quinn-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/quinn.png"><img src="assets/quinn.png" width="200" alt="Quantum Quinn — CipherPunk"></picture> |
 | Default alter-ego (`"persona": "quint"`) · Distinguished elder cryptographer: silver-streaked leonine hair, low-perched round wire specs, hex-lattice Faraday lapel, Enigma cipher-wheel pin. | Switchable alter-ego (`"persona": "quinn"`) · Regal Chief Cryptographer: sculptural crown of architectural locs with hexagonal titanium cuffs, hexagonal drop earrings, origami mandarin collar with padlock clasp. |
-| <img src="assets/seal.png" width="280" alt="Quantum Quint Verification Seal"> | <img src="assets/seal-quinn.png" width="280" alt="Quantum Quinn Verification Seal"> |
+| <img src="assets/seal.png" width="320" alt="Quantum Quint Verification Seal"> | <img src="assets/seal-quinn.png" width="320" alt="Quantum Quinn Verification Seal"> |
 
 > [!IMPORTANT]
 > **100% Standalone Zero-Dependency Agent · Enforced Write + Read Split · Fail-Closed Enclave Safety.**
@@ -118,14 +122,6 @@ Before modifying a crypto boundary or drafting a PQC migration wave, **Quantum Q
 - **Wave 2 (Hybrid Edge TLS & Dual-Read):** Coordinate with **InfraSmith** on `X25519MLKEM768` edge TLS and deploy dual-read / dual-verify across services.
 - **Wave 3 (Hybrid Write & Idempotent Re-Encryption):** Switch writers to PQ-hybrid envelopes and run resumable background re-encryption while **EdgeLord** probes downgrade/tamper paths.
 - **Wave 4 (Telemetry-Gated Fallback Removal):** Retire classical fallbacks only when **MeasureUp** telemetry confirms zero legacy reads and KAT + TLS verification receipts pass.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dual-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/hero-dual.png">
-    <img src="assets/hero-dual.png" width="880" alt="CipherPunk Switchable Personas: Quantum Quint and Quantum Quinn">
-  </picture>
-</p>
 
 ### Rule Taxonomy (`CP-CLS-*` & `CP-PQC-*`)
 
@@ -262,14 +258,14 @@ All brand assets live on disk under `assets/` with measured pixel dimensions for
 
 | Asset Role | Light Polarity | Dark Polarity / Sticker | Measured Dimensions |
 | :--- | :--- | :--- | :--- |
-| **Primary Emblem** | [`assets/logo.png`](assets/logo.png) | [`assets/logo-dark.png`](assets/logo-dark.png) | `1024×1024` (HiDPI RGBA PNG) |
-| **Quantum Quint Portrait** | [`assets/quint.png`](assets/quint.png) | [`assets/quint-dark.png`](assets/quint-dark.png) · [`assets/quint-sticker.png`](assets/quint-sticker.png) | `1024×1024` (HiDPI RGBA PNG) |
-| **Quantum Quinn Portrait** | [`assets/quinn.png`](assets/quinn.png) | [`assets/quinn-dark.png`](assets/quinn-dark.png) · [`assets/quinn-sticker.png`](assets/quinn-sticker.png) | `1024×1024` (HiDPI RGBA PNG) |
-| **Dual Persona Banner** | [`assets/hero-dual.png`](assets/hero-dual.png) | [`assets/hero-dual-dark.png`](assets/hero-dual-dark.png) | `1600×760` (HiDPI RGBA PNG) |
-| **Hero, Diagrams & Social Card** | [`assets/hero.png`](assets/hero.png) · [`assets/gates.png`](assets/gates.png) · [`assets/pipeline.png`](assets/pipeline.png) · [`assets/social-card.png`](assets/social-card.png) | Dark obsidian precision theme (`#0b0f17`) | `1376×768` (HiDPI PNG) |
+| **Primary Emblem** | [`assets/logo.png`](assets/logo.png) | [`assets/logo-dark.png`](assets/logo-dark.png) (`#0d1117` dark canvas) | `1024×1024` (HiDPI PNG) |
+| **Quantum Quint Portrait** | [`assets/quint.png`](assets/quint.png) (transparent RGBA) | [`assets/quint-dark.png`](assets/quint-dark.png) · [`assets/quint-sticker.png`](assets/quint-sticker.png) (RGBA sticker) | `1024×1024` (HiDPI PNG) |
+| **Quantum Quinn Portrait** | [`assets/quinn.png`](assets/quinn.png) (transparent RGBA) | [`assets/quinn-dark.png`](assets/quinn-dark.png) · [`assets/quinn-sticker.png`](assets/quinn-sticker.png) (RGBA sticker) | `1024×1024` (HiDPI PNG) |
+| **Dual Persona Banner** | [`assets/hero-dual.png`](assets/hero-dual.png) (transparent RGBA) | [`assets/hero-dual-dark.png`](assets/hero-dual-dark.png) (`#0d1117` dark canvas) | `1600×760` (HiDPI PNG) |
+| **Hero, Diagrams & Social Card** | [`assets/hero.png`](assets/hero.png) · [`assets/gates.png`](assets/gates.png) · [`assets/pipeline.png`](assets/pipeline.png) · [`assets/social-card.png`](assets/social-card.png) | Full-bleed dark obsidian (`#0b0f17`, zero colored borders) | `1376×768` (HiDPI PNG) |
 | **Verification Badges** | [`assets/badge.png`](assets/badge.png) · [`assets/badge-light.svg`](assets/badge-light.svg) | [`assets/badge-dark.png`](assets/badge-dark.png) · [`assets/badge.svg`](assets/badge.svg) | `912×56` (`@2x` PNG) · `456×28` (SVG) |
-| **Verification Seals** | [`assets/seal.png`](assets/seal.png) · [`assets/seal-quinn.png`](assets/seal-quinn.png) | [`assets/seal.svg`](assets/seal.svg) · [`assets/seal-quinn.svg`](assets/seal-quinn.svg) | `760×364` (`@2x` PNG) · `256×256` (SVG) |
-| **Favicon & App Icons** | [`assets/cipherpunk.svg`](assets/cipherpunk.svg) · [`assets/favicon.ico`](assets/favicon.ico) | [`assets/icons/`](assets/icons/) (`16..1024px` PNG + `quint.svg`/`quinn.svg`) | Multi-res ICO · `16`–`1024px` PNG · `128×128` SVG |
+| **Verification Seals** | [`assets/seal.png`](assets/seal.png) · [`assets/seal-quinn.png`](assets/seal-quinn.png) | [`assets/seal.svg`](assets/seal.svg) · [`assets/seal-quinn.svg`](assets/seal-quinn.svg) | `760×364` (`@2x` PNG) · `380×182` (SVG) |
+| **Favicon & App Icons** | [`assets/cipherpunk.svg`](assets/cipherpunk.svg) · [`assets/favicon.ico`](assets/favicon.ico) · [`assets/icons/icon.icns`](assets/icons/icon.icns) | [`assets/icons/`](assets/icons/) (`16..1024px` borderless squircles, `apple-touch-icon.png`, `icon-{quint,quinn}-{512,1024}.png`, `quint.svg`/`quinn.svg`) | Multi-res ICO · macOS ICNS · `16`–`1024px` PNG · `128×128` SVG |
 
 ---
 

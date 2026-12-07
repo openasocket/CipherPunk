@@ -1,16 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CipherPunk Emblem">
   <defs>
-    <linearGradient id="cp-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b0f17"/>
-      <stop offset="100%" stop-color="#141c2b"/>
-    </linearGradient>
     <linearGradient id="cp-accent" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#00f0b5"/>
       <stop offset="100%" stop-color="#38bdf8"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="24" fill="url(#cp-bg)" stroke="#00f0b5" stroke-opacity="0.72" stroke-width="2.5"/>
-  <rect x="8" y="8" width="112" height="112" rx="20" fill="none" stroke="#1c4f5e" stroke-width="1"/>
+  <rect x="0" y="0" width="128" height="128" rx="28" fill="#0b0f17" stroke="none"/>
   <polygon points="64,18 102,40 102,88 64,110 26,88 26,40" fill="none" stroke="url(#cp-accent)" stroke-width="4" stroke-linejoin="round"/>
   <polygon points="64,34 88,48 88,80 64,94 40,80 40,48" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.7"/>
   <circle cx="64" cy="56" r="10" fill="none" stroke="#00f0b5" stroke-width="3.5"/>

@@ -1,18 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CipherPunk — Quantum Quint Compact Emblem">
   <defs>
-    <linearGradient id="qBg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b0f17"/>
-      <stop offset="100%" stop-color="#141c2b"/>
-    </linearGradient>
     <linearGradient id="qAcc" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#00f0b5"/>
       <stop offset="100%" stop-color="#38bdf8"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#qBg)" stroke="#00f0b5" stroke-opacity="0.78" stroke-width="2.5"/>
+  <rect x="0" y="0" width="128" height="128" rx="28" fill="#0b0f17" stroke="none"/>
   <polygon points="64,18 102,40 102,88 64,110 26,88 26,40" fill="none" stroke="url(#qAcc)" stroke-width="3.2" stroke-linejoin="round"/>
-  <circle cx="49" cy="54" r="10.5" fill="none" stroke="#eef6fb" stroke-width="2.6"/>
-  <circle cx="79" cy="54" r="10.5" fill="none" stroke="#eef6fb" stroke-width="2.6"/>
+  <circle cx="49" cy="54" r="10.5" fill="none" stroke="#ffffff" stroke-width="2.6"/>
+  <circle cx="79" cy="54" r="10.5" fill="none" stroke="#ffffff" stroke-width="2.6"/>
   <path d="M59.5 53 Q64 49 68.5 53" fill="none" stroke="#00f0b5" stroke-width="2.4" stroke-linecap="round"/>
   <circle cx="64" cy="34" r="5" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="2.5 2"/>
   <text x="64" y="88" text-anchor="middle" fill="#00f0b5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="700" letter-spacing="1.4">QUINT</text>
