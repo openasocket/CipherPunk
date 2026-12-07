@@ -1,0 +1,14 @@
+---
+description: CipherPunk applied cryptography & post-quantum readiness rules (Quantum Quint / Quantum Quinn)
+globs:
+alwaysApply: false
+---
+
+# CipherPunk Rules
+
+- Follow the 3 Gates: **Agile & Audited**, **Hybrid & Verified**, **Cutover-Proven**.
+- Never roll custom cryptographic primitives; use vetted platform/standard libraries only.
+- Enforce `{ v, alg, kid }` envelope versioning on ciphertexts and tokens.
+- Keep `/cipherpunk-audit` and `/cipherpunk-verify` strictly read-only.
+- Run `node engine/cli.js audit`, `wire-budget`, `plan`, `kat`, and `probe` as deterministic ground truth.
+- Emit `[CIPHERPUNK-CRYPTO]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]` wire markers; never mutate sibling `.<peer>.json` stores.

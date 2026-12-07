@@ -1,0 +1,1010 @@
+'use strict';
+// Graph-aware & reachability-aware Classical + PQC Crypto Scanner & CBOM/SARIF Emitter (engine/cbom-scan.js).
+// Zero external runtime dependencies. Node >= 18 stdlib only.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { loadCatalog } = require('./datasets');
+const { redactEvidence, sanitizeText } = require('../lib/censor');
+const {
+  assertNotSymlinkIfExists,
+  readJsonObjectBounded,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
+
+const MAX_SCAN_FILE_BYTES = 512 * 1024;
+const MAX_SCAN_FILES = 5000;
+const SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'vendor',
+  '.next',
+  '.local',
+  '.venv',
+  '__pycache__',
+  'coverage',
+  '.cipherpunk-raw',
+]);
+
+const CODE_EXTENSIONS = new Set([
+  '.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx',
+  '.py', '.go', '.rs', '.java', '.kt', '.cs',
+  '.c', '.cc', '.cpp', '.h', '.hpp',
+  '.tf', '.tfvars', '.hcl',
+  '.conf', '.cfg', '.ini', '.yaml', '.yml', '.toml', '.json', '.sql',
+]);
+
+const SPECIAL_FILENAMES = new Set([
+  'dockerfile',
+  'caddyfile',
+  'nginx.conf',
+  'envoy.yaml',
+  'envoy.yml',
+  'ssh_config',
+  'sshd_config',
+  'package.json',
+  'package-lock.json',
+  'go.mod',
+  'cargo.toml',
+  'cargo.lock',
+  'requirements.txt',
+  'pyproject.toml',
+  'pom.xml',
+]);
+
+const RULE_CATALOG = Object.freeze({
+  'CP-CLS-001': {
+    id: 'CP-CLS-001',
+    family: 'classical',
+    severity: 'critical',
+    cvss: 8.6,
+    cwe: ['CWE-327'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'block-cipher',
+    algorithm: 'AES-ECB',
+    title: 'Insecure AES-ECB block cipher mode',
+    remediation: 'Replace AES-ECB with an authenticated cipher (AES-256-GCM or ChaCha20-Poly1305) using a unique CSPRNG nonce per encryption.',
+  },
+  'CP-CLS-002': {
+    id: 'CP-CLS-002',
+    family: 'classical',
+    severity: 'critical',
+    cvss: 9.1,
+    cwe: ['CWE-329'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'ae',
+    algorithm: 'AES-GCM-STATIC-NONCE',
+    title: 'Static or zero-filled GCM/CTR nonce/IV reuse',
+    remediation: 'Generate a fresh 96-bit CSPRNG nonce per encryption (crypto.randomBytes(12) / os.urandom(12)) and bind key version in AAD.',
+  },
+  'CP-CLS-003': {
+    id: 'CP-CLS-003',
+    family: 'classical',
+    severity: 'high',
+    cvss: 7.5,
+    cwe: ['CWE-338'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'drbg',
+    algorithm: 'NON-CSPRNG',
+    title: 'Non-cryptographic PRNG used for security token, key, or nonce',
+    remediation: 'Use OS CSPRNG (crypto.randomBytes, WebCrypto getRandomValues, Python secrets, Go crypto/rand, Rust OsRng).',
+  },
+  'CP-CLS-004': {
+    id: 'CP-CLS-004',
+    family: 'classical',
+    severity: 'high',
+    cvss: 7.4,
+    cwe: ['CWE-208'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'mac',
+    algorithm: 'NON-CONSTANT-TIME-COMPARE',
+    title: 'Non-constant-time comparison of MAC, signature, digest, or secret token',
+    remediation: 'Use constant-time comparison (crypto.timingSafeEqual, hmac.compare_digest, subtle.ConstantTimeCompare, MessageDigest.isEqual).',
+  },
+  'CP-CLS-005': {
+    id: 'CP-CLS-005',
+    family: 'classical',
+    severity: 'high',
+    cvss: 7.5,
+    cwe: ['CWE-328', 'CWE-916'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'hash',
+    algorithm: 'WEAK-HASH-OR-UNSTRETCHED-KDF',
+    title: 'Weak hash (MD5/SHA-1) or un-stretched password hash',
+    remediation: 'Use Argon2id or scrypt with per-record CSPRNG salt for passwords, and SHA-256/SHA-3-256 for integrity digests.',
+  },
+  'CP-CLS-006': {
+    id: 'CP-CLS-006',
+    family: 'classical',
+    severity: 'critical',
+    cvss: 9.0,
+    cwe: ['CWE-347'],
+    wave: 0,
+    assetType: 'protocol',
+    primitive: 'signature',
+    algorithm: 'JWT-ALG-CONFUSION',
+    title: 'JWT alg:none, disabled signature verification, or RS256/HS256 confusion',
+    remediation: 'Pin an explicit single-family algorithm allowlist during JWT verification and never accept alg:none or mixed symmetric/asymmetric sets.',
+  },
+  'CP-CLS-007': {
+    id: 'CP-CLS-007',
+    family: 'classical',
+    severity: 'high',
+    cvss: 8.1,
+    cwe: ['CWE-327'],
+    wave: 0,
+    assetType: 'algorithm',
+    primitive: 'combiner',
+    algorithm: 'UNSAFE-HYBRID-COMBINER',
+    title: 'Unsafe custom hybrid key combiner missing HKDF domain separation or ciphertext binding',
+    remediation: 'Use standardized X-Wing or HKDF(salt, pq_ss || classical_ss || pq_ct || classical_ct || classical_pk || domain_label).',
+  },
+  'CP-PQC-001': {
+    id: 'CP-PQC-001',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 6.5,
+    cwe: ['CWE-327'],
+    wave: 2,
+    assetType: 'algorithm',
+    primitive: 'pke',
+    algorithm: 'RSA',
+    title: 'Quantum-vulnerable classical RSA primitive',
+    remediation: 'Wrap behind a versioned crypto-agility boundary and migrate key establishment to X25519MLKEM768/X-Wing and signing to ML-DSA-65 hybrid.',
+  },
+  'CP-PQC-002': {
+    id: 'CP-PQC-002',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 6.2,
+    cwe: ['CWE-327'],
+    wave: 2,
+    assetType: 'algorithm',
+    primitive: 'signature',
+    algorithm: 'ECDSA/ECDH',
+    title: 'Quantum-vulnerable classical ECDSA/ECDH curve (P-256/P-384/secp256k1)',
+    remediation: 'Plan hybrid transition to ML-KEM-768/X-Wing for key agreement and ML-DSA-65 dual-signatures for long-lived trust anchors.',
+  },
+  'CP-PQC-003': {
+    id: 'CP-PQC-003',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 5.9,
+    cwe: ['CWE-327'],
+    wave: 2,
+    assetType: 'algorithm',
+    primitive: 'key-agree',
+    algorithm: 'X25519/Ed25519-ONLY',
+    title: 'Classical-only X25519/Ed25519 without post-quantum hybrid pairing',
+    remediation: 'Upgrade X25519 key agreement to X25519MLKEM768 / X-Wing and add ML-DSA-65 dual-verify for Ed25519 signatures.',
+  },
+  'CP-PQC-004': {
+    id: 'CP-PQC-004',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 6.8,
+    cwe: ['CWE-326'],
+    wave: 2,
+    assetType: 'protocol',
+    primitive: 'other',
+    algorithm: 'CLASSICAL-TLS-GROUP',
+    title: 'Classical-only TLS/SSH key exchange configuration lacking PQ hybrid group',
+    remediation: 'Configure TLS 1.3 with X25519MLKEM768 preferred group (OpenSSL 3.5+, Go 1.24+, Envoy/Nginx/Caddy PQ-enabled builds) or sntrup761x25519-sha512 / mlkem768x25519-sha256 for SSH.',
+  },
+  'CP-PQC-005': {
+    id: 'CP-PQC-005',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 6.4,
+    cwe: ['CWE-327'],
+    wave: 3,
+    assetType: 'related-crypto-material',
+    primitive: 'key-agree',
+    algorithm: 'CLASSICAL-KMS-KEY',
+    title: 'Classical asymmetric KMS/HSM key specification',
+    remediation: 'Abstract KMS/HSM operations behind { v, alg, kid } key routing and schedule PQ/hybrid KMS key rotation.',
+  },
+  'CP-PQC-006': {
+    id: 'CP-PQC-006',
+    family: 'pqc',
+    severity: 'medium',
+    cvss: 5.8,
+    cwe: ['CWE-327'],
+    wave: 1,
+    assetType: 'protocol',
+    primitive: 'other',
+    algorithm: 'UNVERSIONED-ENVELOPE',
+    title: 'Ciphertext or encrypted payload missing { v, alg, kid } agility envelope',
+    remediation: 'Wrap ciphertexts in a versioned envelope { v, alg, kid, nonce, ct, tag } to enable zero-downtime dual-read rotation.',
+  },
+});
+
+function isCommentLine(trimmed, ext) {
+  if (!trimmed) return true;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return true;
+  if (trimmed.startsWith('#') && !['.conf', '.cfg', '.tf', '.yaml', '.yml'].includes(ext)) return true;
+  if (trimmed.startsWith('#') && (trimmed.startsWith('# ') || trimmed === '#')) return true;
+  if (ext === '.sql' && trimmed.startsWith('--')) return true;
+  return false;
+}
+
+function isScannableFile(fileName) {
+  const lower = fileName.toLowerCase();
+  if (SPECIAL_FILENAMES.has(lower) || lower.startsWith('dockerfile.')) return true;
+  const ext = path.extname(lower);
+  return CODE_EXTENSIONS.has(ext);
+}
+
+function collectFiles(rootDir) {
+  const results = [];
+  const stack = [rootDir];
+  while (stack.length > 0 && results.length < MAX_SCAN_FILES) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const ent of entries) {
+      if (results.length >= MAX_SCAN_FILES) break;
+      const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(ent.name)) continue;
+        stack.push(full);
+      } else if (ent.isFile() && isScannableFile(ent.name)) {
+        results.push(full);
+      }
+    }
+  }
+  return results;
+}
+
+function readSiblingContext(targetDir) {
+  const ctx = {
+    retentionYears: null,
+    retentionSource: 'default',
+    bridges: new Set(),
+    graphReachableFiles: new Set(),
+    siblingsDetected: [],
+  };
+
+  const tryReadJson = (rel) => {
+    const p = path.join(targetDir, rel);
+    try {
+      const st = assertNotSymlinkIfExists(p, rel);
+      if (!st || !st.isFile()) return null;
+      return readJsonObjectBounded(p, 512 * 1024, rel, targetDir);
+    } catch {
+      return null;
+    }
+  };
+
+  // .redline.json -> retention TTLs (X) for Mosca HNDL risk
+  const redline = tryReadJson('.redline.json');
+  if (redline) {
+    ctx.siblingsDetected.push('.redline.json');
+    const candidates = [];
+    if (Number.isFinite(Number(redline.retentionYears))) candidates.push(Number(redline.retentionYears));
+    if (Number.isFinite(Number(redline.dataRetentionYears))) candidates.push(Number(redline.dataRetentionYears));
+    if (redline.retention && Number.isFinite(Number(redline.retention.maxYears))) {
+      candidates.push(Number(redline.retention.maxYears));
+    }
+    if (redline.retention && Number.isFinite(Number(redline.retention.years))) {
+      candidates.push(Number(redline.retention.years));
+    }
+    if (Array.isArray(redline.retentionPolicies)) {
+      for (const pol of redline.retentionPolicies) {
+        if (pol && Number.isFinite(Number(pol.years))) candidates.push(Number(pol.years));
+        if (pol && Number.isFinite(Number(pol.ttlDays))) candidates.push(Number(pol.ttlDays) / 365);
+      }
+    }
+    if (candidates.length > 0) {
+      ctx.retentionYears = Math.max(...candidates);
+      ctx.retentionSource = '.redline.json';
+    }
+  }
+
+  // .neckbeard.json -> [ext]->[int] boundary bridges
+  const neckbeard = tryReadJson('.neckbeard.json');
+  if (neckbeard) {
+    ctx.siblingsDetected.push('.neckbeard.json');
+    const rawBridges = [
+      ...(Array.isArray(neckbeard.bridges) ? neckbeard.bridges : []),
+      ...(Array.isArray(neckbeard.boundaries) ? neckbeard.boundaries : []),
+    ];
+    for (const b of rawBridges) {
+      const f = typeof b === 'string' ? b : (b && (b.file || b.path || b.target || ''));
+      if (f) ctx.bridges.add(String(f).replace(/^\.\//, ''));
+    }
+  }
+
+  for (const sib of ['.propellerhead.json', '.tinfoil.json', '.infrasmith.json', '.rainmaker.json']) {
+    if (tryReadJson(sib)) ctx.siblingsDetected.push(sib);
+  }
+
+  // rustygraphify-out/graph.json -> reachability enrichment
+  const graph = tryReadJson(path.join('rustygraphify-out', 'graph.json'));
+  if (graph) {
+    ctx.siblingsDetected.push('rustygraphify-out/graph.json');
+    const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+    for (const n of nodes) {
+      if (!n || typeof n !== 'object') continue;
+      const f = n.file || n.path || n.source_file || '';
+      if (f) ctx.graphReachableFiles.add(String(f).replace(/^\.\//, ''));
+    }
+  }
+
+  return ctx;
+}
+
+function parseSemverTuple(raw) {
+  const m = String(raw || '').match(/(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+}
+
+function versionGte(actual, min) {
+  const a = parseSemverTuple(actual);
+  const b = parseSemverTuple(min);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] > b[i]) return true;
+    if (a[i] < b[i]) return false;
+  }
+  return true;
+}
+
+function probeRuntimeReadiness(targetDir, catalog) {
+  const matrix = catalog.runtimeMatrix;
+  const runtimes = [];
+
+  // Local Node & OpenSSL
+  const nodeVer = process.versions.node || '0.0.0';
+  const opensslVer = (process.versions.openssl || '0.0.0').replace(/\+.*$/, '');
+  runtimes.push({
+    runtime: 'node-local',
+    detected: nodeVer,
+    minPqc: matrix.node.minVersion,
+    pqcReady: versionGte(nodeVer, matrix.node.minVersion),
+    source: 'process.versions.node',
+  });
+  runtimes.push({
+    runtime: 'openssl-local',
+    detected: opensslVer,
+    minPqc: matrix.openssl.minVersion,
+    pqcReady: versionGte(opensslVer, matrix.openssl.minVersion),
+    source: 'process.versions.openssl',
+  });
+
+  // Scan repo files for Dockerfile / go.mod / Cargo.toml / pom.xml / *.csproj
+  const checkFile = (rel) => {
+    const p = path.join(targetDir, rel);
+    try {
+      const st = assertNotSymlinkIfExists(p, rel);
+      if (!st || !st.isFile()) return null;
+      return readRegularFileBounded(p, 128 * 1024, rel, targetDir);
+    } catch {
+      return null;
+    }
+  };
+
+  const dockerfile = checkFile('Dockerfile');
+  if (dockerfile) {
+    for (const line of dockerfile.split(/\r?\n/)) {
+      const m = line.match(/^\s*FROM\s+(?:--platform=\S+\s+)?([^\s:]+):([^\s@]+)/i);
+      if (!m) continue;
+      const img = m[1].toLowerCase();
+      const tag = m[2];
+      if (img.includes('node')) {
+        runtimes.push({
+          runtime: 'docker-node',
+          detected: tag,
+          minPqc: matrix.node.minVersion,
+          pqcReady: versionGte(tag, matrix.node.minVersion),
+          source: 'Dockerfile',
+        });
+      } else if (img.includes('golang') || img === 'go') {
+        runtimes.push({
+          runtime: 'docker-go',
+          detected: tag,
+          minPqc: matrix.go.minVersion,
+          pqcReady: versionGte(tag, matrix.go.minVersion),
+          source: 'Dockerfile',
+        });
+      } else if (img.includes('openjdk') || img.includes('temurin') || img.includes('corretto')) {
+        runtimes.push({
+          runtime: 'docker-java',
+          detected: tag,
+          minPqc: matrix.java.minVersion,
+          pqcReady: versionGte(tag, matrix.java.minVersion),
+          source: 'Dockerfile',
+        });
+      } else if (img.includes('dotnet')) {
+        runtimes.push({
+          runtime: 'docker-dotnet',
+          detected: tag,
+          minPqc: matrix.dotnet.minVersion,
+          pqcReady: versionGte(tag, matrix.dotnet.minVersion),
+          source: 'Dockerfile',
+        });
+      }
+    }
+  }
+
+  const goMod = checkFile('go.mod');
+  if (goMod) {
+    const m = goMod.match(/^go\s+(\d+\.\d+(?:\.\d+)?)/m);
+    if (m) {
+      runtimes.push({
+        runtime: 'go-mod',
+        detected: m[1],
+        minPqc: matrix.go.minVersion,
+        pqcReady: versionGte(m[1], matrix.go.minVersion),
+        source: 'go.mod',
+      });
+    }
+  }
+
+  const cargoToml = checkFile('Cargo.toml');
+  if (cargoToml) {
+    const hasPqcCrate = /\b(ml-kem|ml-dsa|aws-lc-rs|oqs|pqcrypto)\b/.test(cargoToml);
+    runtimes.push({
+      runtime: 'rust-cargo',
+      detected: hasPqcCrate ? 'pqc-crate-present' : 'classical-only',
+      minPqc: 'ml-kem / aws-lc-rs',
+      pqcReady: hasPqcCrate,
+      source: 'Cargo.toml',
+    });
+  }
+
+  return runtimes;
+}
+
+function scanFileContent(relPath, content) {
+  const ext = path.extname(relPath).toLowerCase();
+  const base = path.basename(relPath).toLowerCase();
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+
+  const fileHasHybridPqc = /\b(X25519MLKEM768|SecP256r1MLKEM768|ML-KEM|MLKEM|ML-DSA|MLDSA|SLH-DSA|X-Wing|XWing|mlkem768|crypto\/mlkem|sntrup761x25519)\b/i.test(content);
+  const fileHasVersionedEnvelope = /\b(?:kid|keyId|key_id)\b/.test(content) && /\b(?:alg|algorithm)\b/.test(content) && /\b(?:v|version|envelopeVersion)\b/.test(content);
+  const fileHasConstantTime = /\b(timingSafeEqual|compare_digest|ConstantTimeCompare|ConstantTimeEq|ct_eq|MessageDigest\.isEqual|FixedTimeEquals|CRYPTO_memcmp)\b/.test(content);
+  const fileHasHkdf = /\b(hkdf|hkdfSync|HKDF|ExtractAndExpand|sha3_256|SHA3-256)\b/i.test(content);
+
+  const seenOnLine = new Set();
+  const pushHit = (ruleId, lineNo, snippet, extra = {}) => {
+    const key = `${ruleId}:${lineNo}`;
+    if (seenOnLine.has(key)) return;
+    seenOnLine.add(key);
+    const meta = RULE_CATALOG[ruleId];
+    findings.push({
+      ruleId,
+      family: meta.family,
+      severity: extra.severity || meta.severity,
+      cvss: meta.cvss,
+      cwe: meta.cwe,
+      wave: meta.wave,
+      algorithm: extra.algorithm || meta.algorithm,
+      assetType: meta.assetType,
+      primitive: meta.primitive,
+      title: meta.title,
+      remediation: meta.remediation,
+      file: relPath,
+      line: lineNo,
+      snippet: sanitizeText(redactEvidence(snippet).text, 140),
+    });
+  };
+
+  let encryptLineNo = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || isCommentLine(trimmed, ext)) continue;
+    const lineNo = i + 1;
+
+    // CP-CLS-001: AES-ECB
+    if (
+      /\b(?:aes-(?:128|192|256)-ecb|AES\/ECB|MODE_ECB|CipherMode\.ECB|EVP_aes_(?:128|192|256)_ecb|aes_ecb)\b/i.test(trimmed)
+    ) {
+      pushHit('CP-CLS-001', lineNo, trimmed);
+    }
+
+    // CP-CLS-002: Static/reused GCM or CTR nonce/IV
+    if (
+      /(?:createCipheriv|AESGCM|NewGCM|GCMParameterSpec|AesGcm|EVP_aes_256_gcm|encrypt)\s*\([^)]*(?:Buffer\.alloc\s*\(\s*12\s*\)|Buffer\.from\s*\(\s*['"][0-9a-fA-F]{12,}['"]|['"][0]{12,}['"]|new\s+byte\[\s*12\s*\]|b["']\\x00["']\s*\*\s*12|make\(\[\]byte,\s*12\)|\[\s*0u8\s*;\s*12\s*\])/i.test(trimmed) ||
+      /^\s*(?:const|let|var|static|final|readonly)?\s*(?:[A-Za-z0-9_.]*?(?:gcm|aes|cipher)?(?:nonce|iv)|iv|nonce)\s*(?::[^=]+)?=\s*(?:Buffer\.alloc\s*\(\s*(?:12|16)\s*\)|Buffer\.from\s*\(\s*['"][^'"]{8,}['"]|['"][0-9a-zA-Z_-]{8,}['"]|b["'](?:\\x00){4,}|b["']\\x00["']\s*\*\s*(?:12|16)|new\s+Uint8Array\s*\(\s*(?:12|16)\s*\)|new\s+byte\[\s*(?:12|16)\s*\]|\[\s*0(?:u8)?\s*;\s*(?:12|16)\s*\])/i.test(trimmed)
+    ) {
+      pushHit('CP-CLS-002', lineNo, trimmed);
+    }
+
+    // CP-CLS-003: Non-CSPRNG tokens/keys/nonces/secrets
+    if (
+      /(?:Math\.random\s*\(|random\.(?:random|randint|choice|choices|randrange|getrandbits)\s*\(|math\/rand|new\s+(?:java\.util\.)?Random\s*\(|\brand\s*\(\s*\))/i.test(trimmed) &&
+      /(?:token|secret|key|nonce|iv|salt|session|otp|csrf|password|auth|reset|code|bearer|api[_-]?key|seed|id)/i.test(trimmed)
+    ) {
+      pushHit('CP-CLS-003', lineNo, trimmed);
+    }
+
+    // CP-CLS-004: Non-constant-time MAC/signature/token comparison
+    if (
+      !fileHasConstantTime &&
+      /(?:===|!==|==|!=|\.equals\s*\()/i.test(trimmed) &&
+      /\b(?:hmac|mac|sig|signature|digest|expectedSig|expectedMac|computedMac|expectedHmac|authTag|webhookSig|expectedToken|apiKey|secretToken|csrfToken)\b/i.test(trimmed) &&
+      !/\b(?:null|undefined|None|nil|typeof|len\(|length|""|'')\b/.test(trimmed)
+    ) {
+      pushHit('CP-CLS-004', lineNo, trimmed);
+    }
+
+    // CP-CLS-005: MD5 / SHA-1 / un-stretched password hashes
+    if (
+      /(?:createHash\s*\(\s*['"](?:md5|sha1|sha-1)['"]\s*\)|hashlib\.(?:md5|sha1)\s*\(|MessageDigest\.getInstance\s*\(\s*['"](?:MD5|SHA-?1)['"]\s*\)|crypto\/(?:md5|sha1)|MD5\.Create\s*\(|SHA1\.Create\s*\(|Md5::new|Sha1::new)/i.test(trimmed) ||
+      (/(?:createHash\s*\(\s*['"]sha-?256['"]\s*\)|hashlib\.sha256\s*\()/i.test(trimmed) && /(?:password|passwd|passphrase|pwd)/i.test(trimmed))
+    ) {
+      pushHit('CP-CLS-005', lineNo, trimmed);
+    }
+
+    // CP-CLS-006: JWT alg:none / RS256<->HS256 confusion / verify disabled
+    if (
+      /alg(?:orithm)?['"]?\s*[:=]\s*['"]none['"]/i.test(trimmed) ||
+      /verify_signature['"]?\s*[:=]\s*(?:False|false)/i.test(trimmed) ||
+      (/algorithms\s*[:=]\s*\[[^\]]*(?:RS256|ES256)[^\]]*(?:HS256|HS384|HS512)|algorithms\s*[:=]\s*\[[^\]]*(?:HS256|HS384|HS512)[^\]]*(?:RS256|ES256)/i.test(trimmed)) ||
+      /jwt\.verify\s*\([^)]*algorithms\s*:\s*\[\s*['"]none['"]/i.test(trimmed)
+    ) {
+      pushHit('CP-CLS-006', lineNo, trimmed);
+    }
+
+    // CP-CLS-007: Unsafe custom hybrid combiner (XOR or raw concat without HKDF/domain separation)
+    if (
+      !fileHasHkdf &&
+      (
+        /(?:pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss)\s*\^\s*(?:classicalSecret|ecdh_ss|x25519_ss|classical_ss)/i.test(trimmed) ||
+        /(?:classicalSecret|ecdh_ss|x25519_ss|classical_ss)\s*\^\s*(?:pqSecret|pq_ss|mlkem_ss|kemSecret|kyber_ss)/i.test(trimmed) ||
+        /Buffer\.concat\s*\(\s*\[\s*(?:pqSecret|pq_ss|mlkem_ss|classicalSecret|ecdh_ss|x25519_ss)\s*,\s*(?:classicalSecret|ecdh_ss|x25519_ss|pqSecret|pq_ss|mlkem_ss)\s*\]\s*\)/i.test(trimmed) ||
+        /shared_?secret\s*=\s*(?:pq_ss|mlkem_ss)\s*\+\s*(?:classical_ss|x25519_ss|ecdh_ss)/i.test(trimmed)
+      )
+    ) {
+      pushHit('CP-CLS-007', lineNo, trimmed);
+    }
+
+    // CP-PQC-001: Classical RSA
+    if (
+      /(?:generateKeyPair(?:Sync)?\s*\(\s*['"]rsa['"]|RSA-OAEP|RSASSA-PKCS1-v1_5|RSA-PSS|rsa\.GenerateKey|rsa\.generate_private_key|KeyPairGenerator\.getInstance\s*\(\s*['"]RSA['"]\s*\)|RSA\.Create\s*\(|EVP_PKEY_RSA|\bRS(?:256|384|512)\b|\bPS(?:256|384|512)\b|\bssh-rsa\b)/i.test(trimmed)
+    ) {
+      pushHit('CP-PQC-001', lineNo, trimmed);
+    }
+
+    // CP-PQC-002: Classical ECDSA / ECDH / P-256 / P-384 / secp256k1
+    if (
+      /(?:generateKeyPair(?:Sync)?\s*\(\s*['"]ec['"]|createECDH\s*\(|namedCurve\s*[:=]\s*['"](?:P-256|P-384|P-521|prime256v1|secp256r1|secp384r1|secp256k1)['"]|elliptic\.P(?:256|384|521)\s*\(|ecdsa\.GenerateKey|ec\.SECP(?:256R1|384R1|256K1)|\bES(?:256|384|512)\b|KeyPairGenerator\.getInstance\s*\(\s*['"]EC['"]\s*\))/i.test(trimmed)
+    ) {
+      pushHit('CP-PQC-002', lineNo, trimmed);
+    }
+
+    // CP-PQC-003: Classical-only Ed25519 / X25519 (only when no hybrid PQ present in file)
+    if (
+      !fileHasHybridPqc &&
+      /(?:generateKeyPair(?:Sync)?\s*\(\s*['"](?:ed25519|x25519)['"]|\bEd25519PrivateKey\b|\bX25519PrivateKey\b|ed25519\.GenerateKey|ecdh\.X25519\s*\(|SigningKey::generate|EphemeralSecret::random)/i.test(trimmed)
+    ) {
+      pushHit('CP-PQC-003', lineNo, trimmed);
+    }
+
+    // CP-PQC-004: Classical TLS/SSH groups in Nginx/Caddy/Envoy/Terraform/SSH
+    if (
+      /(?:ssl_ecdh_curve|ecdh_curves|KexAlgorithms|ssl_protocols|ssl_policy|min_protocol_version|tls_min_version)/i.test(trimmed) &&
+      !/(?:X25519MLKEM768|SecP256r1MLKEM768|mlkem768|sntrup761x25519|MLKEM)/i.test(trimmed) &&
+      /(?:prime256v1|secp256r1|secp384r1|X25519|curve25519-sha256|diffie-hellman|TLSv1\.[012]|TLS-1-2|TLS1_2)/i.test(trimmed)
+    ) {
+      pushHit('CP-PQC-004', lineNo, trimmed);
+    }
+
+    // CP-PQC-005: Classical KMS/HSM asymmetric key specs
+    if (
+      /(?:customer_master_key_spec|key_spec|KeySpec|algorithm)\s*[:=]\s*['"](?:RSA_2048|RSA_3072|RSA_4096|ECC_NIST_P256|ECC_NIST_P384|ECC_NIST_P521|RSA_SIGN_PKCS1_2048_SHA256|EC_SIGN_P256_SHA256)['"]/i.test(trimmed)
+    ) {
+      pushHit('CP-PQC-005', lineNo, trimmed);
+    }
+
+    // Track encryption boundary for CP-PQC-006
+    if (
+      !encryptLineNo &&
+      /(?:createCipheriv|AESGCM|subtle\.encrypt|NewGCM|encryptPayload|sealSecret)/i.test(trimmed)
+    ) {
+      encryptLineNo = lineNo;
+    }
+  }
+
+  // CP-PQC-006: Un-versioned ciphertext lacking { v, alg, kid } agility envelope
+  if (encryptLineNo > 0 && !fileHasVersionedEnvelope && base !== 'cbom-scan.js' && base !== 'kat-harness.js') {
+    pushHit('CP-PQC-006', encryptLineNo, lines[encryptLineNo - 1] || 'encrypt boundary without { v, alg, kid }');
+  }
+
+  return findings;
+}
+
+function computeMoscaScore(findings, siblingCtx, catalog, currentYear = 2026) {
+  const X = siblingCtx.retentionYears !== null ? siblingCtx.retentionYears : 5;
+  const pqcCount = findings.filter((f) => f.family === 'pqc').length;
+  const clsCount = findings.filter((f) => f.family === 'classical').length;
+  const Y = Number(Math.min(4.0, Math.max(1.0, 1.0 + pqcCount * 0.15 + clsCount * 0.25)).toFixed(2));
+  const cnsaDeadlineYear = catalog.deadlines.cnsa2.exclusivelyCnsa2Year;
+  const nistDeadlineYear = catalog.deadlines.nistIr8547.disallowQuantumVulnerableYear;
+  const Z_cnsa = Math.max(0, cnsaDeadlineYear - currentYear);
+  const Z_nist = Math.max(0, nistDeadlineYear - currentYear);
+  const sumXY = Number((X + Y).toFixed(2));
+  const hndlCnsaExposed = pqcCount > 0 && sumXY > Z_cnsa;
+  const hndlNistExposed = pqcCount > 0 && sumXY > Z_nist;
+  return {
+    formula: 'X + Y > Z',
+    X_retentionYears: X,
+    X_source: siblingCtx.retentionSource,
+    Y_migrationYears: Y,
+    Z_cnsa2YearsRemaining: Z_cnsa,
+    Z_nistIr8547YearsRemaining: Z_nist,
+    sumXY,
+    hndlCnsaExposed,
+    hndlNistExposed,
+    riskLevel: hndlNistExposed ? 'critical' : hndlCnsaExposed ? 'high' : pqcCount > 0 ? 'medium' : 'low',
+  };
+}
+
+function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.1.0') {
+  const seenAssets = new Map();
+  for (const f of findings) {
+    const key = `${f.algorithm}|${f.file}|${f.line}`;
+    if (seenAssets.has(key)) continue;
+    const bomRef = `crypto-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+    seenAssets.set(key, {
+      type: 'cryptographic-asset',
+      'bom-ref': bomRef,
+      name: f.algorithm,
+      description: `${f.title} (${f.file}:${f.line})`,
+      cryptoProperties: {
+        assetType: f.assetType,
+        algorithmProperties: {
+          primitive: f.primitive,
+          classicalSecurityLevel: f.family === 'classical' ? 0 : 128,
+          nistQuantumSecurityLevel: 0,
+        },
+        oid: f.algorithm === 'RSA' ? '1.2.840.113549.1.1.1' : undefined,
+      },
+      properties: [
+        { name: 'cipherpunk:ruleId', value: f.ruleId },
+        { name: 'cipherpunk:family', value: f.family },
+        { name: 'cipherpunk:wave', value: String(f.wave) },
+        { name: 'cipherpunk:file', value: f.file },
+        { name: 'cipherpunk:line', value: String(f.line) },
+      ],
+    });
+  }
+
+  return {
+    bomFormat: 'CycloneDX',
+    specVersion: '1.6',
+    version: 1,
+    metadata: {
+      timestamp: new Date().toISOString(),
+      tools: {
+        components: [
+          {
+            type: 'application',
+            name: 'CipherPunk',
+            version,
+          },
+        ],
+      },
+      component: {
+        type: 'application',
+        name: path.basename(path.resolve(targetDir)) || 'workspace',
+      },
+      properties: [
+        { name: 'cipherpunk:moscaRisk', value: mosca.riskLevel },
+        { name: 'cipherpunk:moscaXY', value: String(mosca.sumXY) },
+        { name: 'cipherpunk:runtimesChecked', value: String(runtimes.length) },
+      ],
+    },
+    components: [...seenAssets.values()],
+  };
+}
+
+function severityToSarifLevel(sev) {
+  if (sev === 'critical' || sev === 'high') return 'error';
+  if (sev === 'medium') return 'warning';
+  return 'note';
+}
+
+function buildSarif210(findings, version = '0.1.0') {
+  const rulesMap = new Map();
+  const results = [];
+
+  for (const f of findings) {
+    const level = severityToSarifLevel(f.severity);
+    if (!rulesMap.has(f.ruleId)) {
+      rulesMap.set(f.ruleId, {
+        id: f.ruleId,
+        name: sanitizeText(f.title, 120),
+        shortDescription: { text: sanitizeText(f.title, 160) },
+        fullDescription: { text: sanitizeText(f.remediation, 320) },
+        help: { text: sanitizeText(f.remediation, 400) },
+        defaultConfiguration: { level },
+        properties: {
+          tags: ['security', 'cryptography', f.family, ...f.cwe],
+          cwe: f.cwe,
+          'security-severity': String(f.cvss),
+        },
+      });
+    }
+
+    const fp = crypto
+      .createHash('sha256')
+      .update(`${f.ruleId}|${f.file}|${f.line}|${f.algorithm}`, 'utf8')
+      .digest('hex');
+
+    results.push({
+      ruleId: f.ruleId,
+      level,
+      message: {
+        text: sanitizeText(`${f.title} (${f.algorithm}) — ${f.remediation}`, 500),
+      },
+      partialFingerprints: {
+        primaryLocationLineHash: fp,
+      },
+      locations: [
+        {
+          physicalLocation: {
+            artifactLocation: { uri: f.file },
+            region: {
+              startLine: Math.max(1, Number(f.line) || 1),
+            },
+          },
+        },
+      ],
+      properties: {
+        severity: f.severity,
+        verification: 'static-only',
+        cwe: f.cwe,
+        cvssScore: f.cvss,
+        family: f.family,
+        wave: f.wave,
+        hndlExposed: Boolean(f.hndlExposed),
+        reachable: Boolean(f.reachable),
+        bridge: Boolean(f.isBridge),
+      },
+    });
+  }
+
+  return {
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'CipherPunk',
+            version,
+            informationUri: 'https://thecrewis.here/cipherpunk',
+            rules: [...rulesMap.values()],
+          },
+        },
+        invocations: [
+          {
+            executionSuccessful: true,
+          },
+        ],
+        results,
+      },
+    ],
+  };
+}
+
+function buildCryptoMarkdown(report) {
+  const defaultExpiry = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const lines = [
+    '# CRYPTO.md — CipherPunk Cryptographic Posture & CBOM Summary',
+    '',
+    `- **Generated:** ${report.generatedAt}`,
+    `- **Files Scanned:** ${report.filesScanned}`,
+    `- **Classical Implementation Bugs (\`CP-CLS-*\`):** ${report.counts.classical}`,
+    `- **PQC Readiness Findings (\`CP-PQC-*\`):** ${report.counts.pqc}`,
+    `- **Mosca HNDL Risk (\`X + Y > Z\`):** \`${report.mosca.riskLevel.toUpperCase()}\` (X=${report.mosca.X_retentionYears}y [${report.mosca.X_source}], Y=${report.mosca.Y_migrationYears}y, Z_CNSA2=${report.mosca.Z_cnsa2YearsRemaining}y, Z_NIST=${report.mosca.Z_nistIr8547YearsRemaining}y)`,
+    '',
+    '## Runtime & Container PQC Readiness Matrix',
+    '',
+    '| Runtime | Detected | Minimum PQC | Ready | Source |',
+    '| --- | --- | --- | --- | --- |',
+  ];
+
+  for (const rt of report.runtimes) {
+    lines.push(`| ${rt.runtime} | \`${rt.detected}\` | \`${rt.minPqc}\` | ${rt.pqcReady ? 'YES' : 'NO'} | \`${rt.source}\` |`);
+  }
+
+  lines.push('', '## Findings Inventory', '');
+  if (report.findings.length === 0) {
+    lines.push('No classical bugs or PQC readiness issues detected.');
+  } else {
+    lines.push('| Rule | Severity | Wave | Location | Algorithm | Remediation |');
+    lines.push('| --- | --- | --- | --- | --- | --- |');
+    for (const f of report.findings.slice(0, 200)) {
+      lines.push(`| \`${f.ruleId}\` | ${f.severity} | Wave ${f.wave} | \`${f.file}:${f.line}\` | \`${f.algorithm}\` | ${f.remediation} |`);
+    }
+  }
+
+  lines.push(
+    '',
+    '## Exception Register (Mandatory Expiry Dates Required)',
+    '',
+    'Every temporary cryptographic exception MUST specify an owner, compensating control, and ISO-8601 `expiresAt` date (maximum 90 days for classical exceptions). Expired exceptions fail CI.',
+    '',
+    '| Exception ID | Rule | Scope | Compensating Control | Owner | expiresAt (ISO-8601) |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| EX-TEMPLATE-001 | \`CP-PQC-001\` | Example legacy partner endpoint | TLS 1.3 \`X25519MLKEM768\` at edge | security-team | \`${defaultExpiry}\` |`,
+    ''
+  );
+  return lines.join('\n');
+}
+
+function fitCompactSummaryBudget(summaryObj, maxBytes = 8192) {
+  let out = { ...summaryObj };
+  let raw = JSON.stringify(out);
+  if (Buffer.byteLength(raw, 'utf8') <= maxBytes) return out;
+
+  // Progressively trim topFindings to guarantee <= 8 KiB compact JSON stdout
+  if (Array.isArray(out.topFindings)) {
+    while (out.topFindings.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+      out.topFindings = out.topFindings.slice(0, Math.max(0, out.topFindings.length - 2));
+      out.truncated = true;
+    }
+  }
+  return out;
+}
+
+function scanRepository(targetDir, options = {}) {
+  const startMs = Date.now();
+  const absRoot = path.resolve(targetDir || '.');
+  const catalog = loadCatalog({ enclave: options.enclave }).data;
+  const siblingCtx = readSiblingContext(absRoot);
+  const files = collectFiles(absRoot);
+
+  const allFindings = [];
+  for (const absFile of files) {
+    let text;
+    try {
+      text = readRegularFileBounded(absFile, MAX_SCAN_FILE_BYTES, absFile, absRoot);
+    } catch {
+      continue;
+    }
+    const relPath = path.relative(absRoot, absFile).split(path.sep).join('/');
+    const fileFindings = scanFileContent(relPath, text);
+    for (const f of fileFindings) {
+      f.isBridge = siblingCtx.bridges.has(relPath);
+      f.reachable = siblingCtx.graphReachableFiles.size > 0
+        ? siblingCtx.graphReachableFiles.has(relPath)
+        : true;
+      allFindings.push(f);
+    }
+  }
+
+  const mosca = computeMoscaScore(allFindings, siblingCtx, catalog, options.currentYear || 2026);
+  for (const f of allFindings) {
+    if (f.family === 'pqc' && (mosca.hndlCnsaExposed || mosca.hndlNistExposed)) {
+      f.hndlExposed = true;
+      if (f.severity === 'medium') f.severity = 'high';
+    } else {
+      f.hndlExposed = false;
+    }
+  }
+
+  // Deterministic sort: classical wave 0 first, then severity, then file, then line
+  const sevRank = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+  allFindings.sort((a, b) => {
+    if (a.wave !== b.wave) return a.wave - b.wave;
+    if (sevRank[b.severity] !== sevRank[a.severity]) return sevRank[b.severity] - sevRank[a.severity];
+    if (a.file !== b.file) return a.file < b.file ? -1 : 1;
+    if (a.line !== b.line) return a.line - b.line;
+    return a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0;
+  });
+
+  const runtimes = probeRuntimeReadiness(absRoot, catalog);
+  const byRule = {};
+  const counts = { total: allFindings.length, classical: 0, pqc: 0, critical: 0, high: 0, medium: 0 };
+  for (const f of allFindings) {
+    byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
+    if (f.family === 'classical') counts.classical += 1;
+    else counts.pqc += 1;
+    if (counts[f.severity] !== undefined) counts[f.severity] += 1;
+  }
+
+  const generatedAt = new Date().toISOString();
+  const cbom = buildCycloneDxCbom(allFindings, runtimes, mosca, absRoot);
+  const sarif = buildSarif210(allFindings);
+  const fullReport = {
+    generatedAt,
+    filesScanned: files.length,
+    elapsedMs: Date.now() - startMs,
+    counts,
+    byRule,
+    mosca,
+    runtimes,
+    siblingsDetected: siblingCtx.siblingsDetected,
+    findings: allFindings,
+  };
+  const cryptoMd = buildCryptoMarkdown(fullReport);
+
+  const artifacts = {};
+  if (options.outDir) {
+    const outAbs = path.resolve(options.outDir);
+    fs.mkdirSync(outAbs, { recursive: true });
+    const cbomPath = path.join(outAbs, 'cbom.cdx.json');
+    const sarifPath = path.join(outAbs, 'findings.sarif');
+    const cryptoMdPath = path.join(outAbs, 'CRYPTO.md');
+    writeAtomicNoFollow(cbomPath, JSON.stringify(cbom, null, 2) + '\n', 'CycloneDX 1.6 CBOM', 0o644);
+    writeAtomicNoFollow(sarifPath, JSON.stringify(sarif, null, 2) + '\n', 'SARIF 2.1.0 report', 0o644);
+    writeAtomicNoFollow(cryptoMdPath, cryptoMd, 'CRYPTO.md report', 0o644);
+    artifacts.cbom = cbomPath;
+    artifacts.sarif = sarifPath;
+    artifacts.cryptoMd = cryptoMdPath;
+  }
+
+  const compactSummary = fitCompactSummaryBudget({
+    persona: 'cipherpunk',
+    wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+    mode: 'audit',
+    enclave: Boolean(options.enclave),
+    filesScanned: files.length,
+    elapsedMs: fullReport.elapsedMs,
+    counts,
+    byRule,
+    mosca,
+    runtimes,
+    siblingsDetected: siblingCtx.siblingsDetected,
+    topFindings: allFindings.slice(0, 20).map((f) => ({
+      ruleId: f.ruleId,
+      severity: f.severity,
+      wave: f.wave,
+      file: f.file,
+      line: f.line,
+      algorithm: f.algorithm,
+      hndlExposed: f.hndlExposed,
+      reachable: f.reachable,
+      isBridge: f.isBridge,
+    })),
+    artifacts,
+    truncated: allFindings.length > 20,
+  });
+
+  return {
+    summary: compactSummary,
+    findings: allFindings,
+    cbom,
+    sarif,
+    cryptoMd,
+    mosca,
+    runtimes,
+    artifacts,
+  };
+}
+
+module.exports = {
+  RULE_CATALOG,
+  scanFileContent,
+  scanRepository,
+  buildCycloneDxCbom,
+  buildSarif210,
+  buildCryptoMarkdown,
+  computeMoscaScore,
+  probeRuntimeReadiness,
+  fitCompactSummaryBudget,
+};

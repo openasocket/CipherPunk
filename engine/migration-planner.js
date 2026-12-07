@@ -1,0 +1,254 @@
+'use strict';
+// Zero-Downtime 4-Wave PQC Migration Planner + CrewFlashMob plan.json Emitter (engine/migration-planner.js).
+// Zero runtime dependencies. Produces strict Wave 0 -> Wave 1 -> Wave 2 -> Wave 3 -> Wave 4 DAG
+// and CrewFlashMob-compatible planFlashmob() request payloads with disjoint writer slices.
+
+const fs = require('fs');
+const path = require('path');
+const { scanRepository } = require('./cbom-scan');
+const { simulateWireBudget } = require('./wire-budget');
+const { writeAtomicNoFollow } = require('../lib/fs-safe');
+
+const VALID_FLASHMOB_HOSTS = new Set([
+  'antigravity',
+  'claude',
+  'codex',
+  'cursor',
+  'grok',
+  'gemini',
+  'copilot',
+  'pi',
+  'opencode',
+  'crew',
+]);
+
+function sanitizeSlug(raw, fallback = 'pqc-migration') {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 44);
+  if (cleaned.length >= 2 && /^[a-z][a-z0-9-]*[a-z0-9]$/.test(cleaned)) {
+    return cleaned;
+  }
+  return fallback;
+}
+
+function buildMigrationWaves(auditResult, wireBudget) {
+  const clsCount = auditResult.summary.counts.classical;
+  const pqcCount = auditResult.summary.counts.pqc;
+  const colOverflows = wireBudget.columnOverflows.length;
+
+  return [
+    {
+      id: 'wave-0',
+      order: 0,
+      name: 'Classical Defect Remediation & Legacy Key Freeze',
+      dependsOn: [],
+      owners: ['cipherpunk', 'neckbeard'],
+      blockingFindings: clsCount,
+      tasks: [
+        'Eliminate all CP-CLS-* findings (AES-ECB, static GCM nonces, non-CSPRNG tokens, non-constant-time MACs, weak KDFs, JWT alg confusion, unsafe hybrid combiners).',
+        'Add CI lint gate blocking any new classical RSA/ECDSA key generation or un-versioned ciphertext serialization.',
+        'Record any temporary exceptions in CRYPTO.md with mandatory <= 90-day ISO-8601 expiresAt dates.',
+      ],
+      exitCriteria: [
+        'CP-CLS-* count == 0 across repository',
+        'KAT & constant-time verification suite passes (node engine/cli.js kat)',
+      ],
+      rollback: 'Revert individual defect commits via feature flag; never re-enable alg:none or static nonces.',
+    },
+    {
+      id: 'wave-1',
+      order: 1,
+      name: 'Single Crypto-Agility Boundary & { v, alg, kid } Envelope',
+      dependsOn: ['wave-0'],
+      owners: ['cipherpunk', 'propellerhead', 'neckbeard'],
+      blockingFindings: pqcCount,
+      tasks: [
+        'Consolidate scattered crypto call sites behind a single crypto-agility boundary module using platform-native / vetted libraries.',
+        'Adopt versioned ciphertext/token envelope { v, alg, kid, nonce, ct, tag } with strict algorithm allowlist dispatch.',
+        colOverflows > 0
+          ? `Widen ${colOverflows} overflowing DB VARCHAR columns to TEXT/BYTEA before dual-write rollout.`
+          : 'Confirm DB schema and HTTP cookie/header budgets accommodate ML-KEM-768/X-Wing and opaque session handles.',
+      ],
+      exitCriteria: [
+        'All encrypt/decrypt/sign/verify callers route through the versioned boundary module',
+        'Wire-budget simulation reports zero unmitigated cookie/header/DB overflows',
+      ],
+      rollback: 'Keep v1 envelope codec active; route reads/writes through v1 compatibility adapter.',
+    },
+    {
+      id: 'wave-2',
+      order: 2,
+      name: 'PQ-Hybrid Edge TLS & Dual-Read / Dual-Verify',
+      dependsOn: ['wave-1'],
+      owners: ['infrasmith', 'cipherpunk', 'edgelord'],
+      tasks: [
+        'Enable TLS 1.3 hybrid key exchange (X25519MLKEM768) at edge ingress/load balancers and verify via attested TLS probe.',
+        'Upgrade non-ready container/runtime images to PQC-capable baselines (OpenSSL 3.5+, Go 1.24+, Node 24.7+, JDK 24+, .NET 10).',
+        'Deploy dual-read / dual-verify support so every consumer decodes both v1 classical and v2 PQ-hybrid envelopes.',
+      ],
+      exitCriteria: [
+        'Edge TLS negotiates X25519MLKEM768 with verified classical fallback',
+        'Dual-read compatibility tests pass across v1 and v2 envelopes',
+        'EdgeLord adversarial audit confirms downgrade attempts are rejected',
+      ],
+      rollback: 'Remove X25519MLKEM768 preference from ingress TLS group list; dual-read consumers remain backward compatible.',
+    },
+    {
+      id: 'wave-3',
+      order: 3,
+      name: 'PQ-Hybrid Write Cutover & Idempotent Re-Encryption',
+      dependsOn: ['wave-2'],
+      owners: ['cipherpunk', 'neckbeard', 'infrasmith'],
+      tasks: [
+        'Flip envelope writer flag to emit v2 PQ-hybrid ciphertexts/signatures (X-Wing / ML-KEM-768 + ML-DSA-65 where budgeted).',
+        'Run resumable, idempotent background re-encryption job migrating stored v1 records to v2 with checksum/tag verification.',
+        'Emit envelope version telemetry (v1_read_count, v2_read_count, v2_write_count) to MeasureUp.',
+      ],
+      exitCriteria: [
+        '100% of new writes emit v2 PQ-hybrid envelopes',
+        'Background re-encryption backlog reaches 0 v1 records in active retention window',
+      ],
+      rollback: 'Flip writer flag back to v1; Wave 2 dual-read continues decrypting already-written v2 records seamlessly.',
+    },
+    {
+      id: 'wave-4',
+      order: 4,
+      name: 'MeasureUp Telemetry-Gated Classical Fallback Removal',
+      dependsOn: ['wave-3'],
+      owners: ['measureup', 'cipherpunk', 'edgelord'],
+      tasks: [
+        'Verify MeasureUp telemetry shows 0 v1 classical reads/verifications over a full key-rotation soak window (>= 14 days).',
+        'Disable legacy classical write/verify paths and retire classical KMS/HSM keys per CNSA 2.0 / NIST IR 8547 schedule.',
+        'Archive final CycloneDX 1.6 CBOM, SARIF 2.1.0, and KAT verification receipt.',
+      ],
+      exitCriteria: [
+        'MeasureUp reports v1_read_count == 0 for soak window',
+        'Downgrade tests confirm v1 classical envelopes are rejected after cutover',
+      ],
+      rollback: 'Re-enable v1 read-only fallback flag for emergency historical recovery without changing v2 writers.',
+    },
+  ];
+}
+
+function buildFlashmobRequest(options = {}) {
+  const host = VALID_FLASHMOB_HOSTS.has(options.host) ? options.host : 'antigravity';
+  const name = sanitizeSlug(options.flashmobName || 'cipherpunk-pqc-migration', 'cipherpunk-pqc-migration');
+  const useOfficialCryptoLane = Boolean(options.officialCryptoLane);
+
+  const cryptoSlice = useOfficialCryptoLane
+    ? {
+        id: 'cipherpunk',
+        lane: 'crypto',
+        summary: 'Implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.',
+        owns: ['src/crypto'],
+        writes: true,
+        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings.',
+      }
+    : {
+        id: 'cipherpunk',
+        persona: {
+          id: 'cipherpunk',
+          name: 'CipherPunk',
+          basis: 'neckbeard',
+          role: 'implement',
+        },
+        summary: 'Crypto lane: implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.',
+        owns: ['src/crypto'],
+        writes: true,
+        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings.',
+      };
+
+  return {
+    name,
+    host,
+    slices: [
+      cryptoSlice,
+      {
+        id: 'propellerhead',
+        lane: 'decompose',
+        summary: 'Author 4-wave PQC migration ADR, envelope schema contract, and DB column widening plan.',
+        owns: ['docs/crypto-migration'],
+        writes: true,
+        doneWhen: 'Migration ADR and schema version contract are documented with rollback criteria.',
+      },
+      {
+        id: 'neckbeard',
+        lane: 'implement',
+        summary: 'Adopt crypto-agility boundary across application services and wire idempotent background re-encryption.',
+        owns: ['src/services'],
+        writes: true,
+        doneWhen: 'All application callers use the versioned crypto boundary and dual-read tests pass.',
+      },
+      {
+        id: 'infrasmith',
+        lane: 'infra',
+        summary: 'Enable X25519MLKEM768 hybrid TLS at ingress, upgrade container runtimes, and provision KMS key routing.',
+        owns: ['infra/tls'],
+        writes: true,
+        doneWhen: 'Ingress negotiates X25519MLKEM768 and container images meet PQC runtime matrix.',
+      },
+      {
+        id: 'edgelord',
+        lane: 'audit',
+        summary: 'Adversarially verify classical bug fixes, downgrade rejection, and hybrid combiner transcript binding.',
+        owns: ['src/crypto', 'src/services', 'infra/tls'],
+        writes: false,
+        doneWhen: 'Zero bypasses remain on downgrade, tamper, or un-versioned ciphertext paths.',
+      },
+      {
+        id: 'measureup',
+        lane: 'metrics',
+        summary: 'Instrument v1/v2 envelope read/write telemetry and handshake latency SLOs gating Wave 4 fallback removal.',
+        owns: ['telemetry/crypto'],
+        writes: true,
+        doneWhen: 'Envelope version counters and Wave 4 zero-v1-read alert gates are wired and verified.',
+      },
+    ],
+  };
+}
+
+function generateMigrationPlan(targetDir = '.', options = {}) {
+  const auditResult = options.auditResult || scanRepository(targetDir, { enclave: options.enclave });
+  const wireBudget = options.wireBudget || simulateWireBudget(targetDir, { enclave: options.enclave });
+  const waves = buildMigrationWaves(auditResult, wireBudget);
+  const flashmob = options.emitFlashmob ? buildFlashmobRequest(options) : null;
+
+  const artifacts = {};
+  if (options.outDir) {
+    const outAbs = path.resolve(options.outDir);
+    fs.mkdirSync(outAbs, { recursive: true });
+    const planPath = path.join(outAbs, 'migration-plan.json');
+    writeAtomicNoFollow(planPath, JSON.stringify({ waves, mosca: auditResult.mosca, wireBudget: wireBudget.summary }, null, 2) + '\n', 'migration plan', 0o644);
+    artifacts.migrationPlan = planPath;
+
+    if (flashmob) {
+      const fmPath = path.join(outAbs, 'plan.json');
+      writeAtomicNoFollow(fmPath, JSON.stringify(flashmob, null, 2) + '\n', 'CrewFlashMob plan.json', 0o644);
+      artifacts.flashmobPlan = fmPath;
+    }
+  }
+
+  return {
+    persona: 'cipherpunk',
+    wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+    mode: 'plan',
+    enclave: Boolean(options.enclave),
+    mosca: auditResult.mosca,
+    counts: auditResult.summary.counts,
+    waves,
+    ...(flashmob ? { flashmob } : {}),
+    artifacts,
+  };
+}
+
+module.exports = {
+  VALID_FLASHMOB_HOSTS,
+  sanitizeSlug,
+  buildMigrationWaves,
+  buildFlashmobRequest,
+  generateMigrationPlan,
+};

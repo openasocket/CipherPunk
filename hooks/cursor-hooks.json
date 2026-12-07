@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "node \"./hooks/cursor-adapter.js\" sessionStart", "timeout": 10 }
+    ],
+    "subagentStart": [
+      { "command": "node \"./hooks/cursor-adapter.js\" subagentStart", "timeout": 10 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "node \"./hooks/cursor-adapter.js\" beforeSubmitPrompt", "timeout": 10 }
+    ],
+    "preToolUse": [
+      {
+        "command": "node \"./hooks/cursor-adapter.js\" preToolUse",
+        "matcher": "Write|Edit|MultiEdit|StrReplace|NotebookEdit|apply_patch|write_file|edit_file",
+        "timeout": 10
+      }
+    ]
+  }
+}

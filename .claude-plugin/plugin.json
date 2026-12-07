@@ -1,0 +1,22 @@
+{
+  "name": "cipherpunk",
+  "version": "0.1.0",
+  "description": "Applied cryptography, post-quantum readiness (FIPS 203/204/205), CBOM/SARIF auditing, wire-budget simulation, and zero-downtime crypto-agility migrations.",
+  "author": {
+    "name": "cipherpunk contributors"
+  },
+  "keywords": [
+    "cryptography",
+    "pqc",
+    "post-quantum",
+    "ml-kem",
+    "ml-dsa",
+    "cbom",
+    "sarif",
+    "crypto-agility",
+    "crew"
+  ],
+  "hooks": [
+    "./hooks/claude-hooks.json"
+  ]
+}

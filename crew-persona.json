@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "cipherpunk",
+  "handle": "CipherPunk",
+  "version": "0.1.0",
+  "kind": "domaincraft",
+  "squad": "domaincraft",
+  "pipelinePriority": 210,
+  "storeFile": ".cipherpunk.json",
+  "wireEnvelope": "[CIPHERPUNK-CRYPTO]",
+  "alterEgos": [
+    {
+      "id": "quint",
+      "name": "Quantum Quint"
+    },
+    {
+      "id": "quinn",
+      "name": "Quantum Quinn"
+    }
+  ],
+  "themePosture": "dark-only",
+  "gates": [
+    "Agile & Audited",
+    "Hybrid & Verified",
+    "Cutover-Proven"
+  ],
+  "pushbackDomain": "Broken classical crypto (ECB, static GCM nonces, weak KDFs, non-CSPRNG tokens, non-constant-time MACs), rolled-your-own crypto, un-versioned ciphertexts lacking {v,alg,kid}, unmitigated HNDL exposure, and unbudgeted PQC wire-size regressions",
+  "skills": [
+    "cipherpunk",
+    "cipherpunk-audit",
+    "cipherpunk-plan",
+    "cipherpunk-implement",
+    "cipherpunk-verify",
+    "cipherpunk-memory"
+  ],
+  "memoryNamespace": "memory/agents/cipherpunk",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": [
+      "claude",
+      "codex",
+      "copilot",
+      "cursor",
+      "grok",
+      "antigravity",
+      "gemini",
+      "pi",
+      "opencode"
+    ]
+  },
+  "tooling": {
+    "engine": "engine/cli.js",
+    "toolInstaller": "scripts/install-tools.js",
+    "datasets": [
+      "pqc-nist-catalog"
+    ],
+    "foundryBuiltins": []
+  }
+}
