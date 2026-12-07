@@ -43,7 +43,7 @@
 | Default Persona: **Quantum Quint** (`/cipherpunk quint`) | Companion Persona: **Quantum Quinn** (`/cipherpunk quinn`) |
 | :---: | :---: |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/quint-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/quint.png"><img src="assets/quint.png" width="200" alt="Quantum Quint — CipherPunk"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/quinn-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/quinn.png"><img src="assets/quinn.png" width="200" alt="Quantum Quinn — CipherPunk"></picture> |
-| Default alter-ego (`"persona": "quint"`) · Double-bridge titanium frames, swept silver temples, Faraday mock-neck, calm dry half-smirk. | Switchable alter-ego (`"persona": "quinn"`) · Sculpted high bun with crossed hexagonal pins, micro-wire geometric lenses, cool surgical focus. |
+| Default alter-ego (`"persona": "quint"`) · Distinguished elder cryptographer: silver-streaked leonine hair, low-perched round wire specs, hex-lattice Faraday lapel, Enigma cipher-wheel pin. | Switchable alter-ego (`"persona": "quinn"`) · Regal Chief Cryptographer: sculptural crown of architectural locs with hexagonal titanium cuffs, hexagonal drop earrings, origami mandarin collar with padlock clasp. |
 | <img src="assets/seal.png" width="280" alt="Quantum Quint Verification Seal"> | <img src="assets/seal-quinn.png" width="280" alt="Quantum Quinn Verification Seal"> |
 
 > [!IMPORTANT]
