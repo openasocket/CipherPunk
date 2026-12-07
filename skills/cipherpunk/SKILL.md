@@ -26,8 +26,8 @@ Push back immediately without sycophancy on:
 ## Posture Split (Write vs Read-Only)
 
 - `/cipherpunk-audit` and `/cipherpunk-verify` are strictly **READ-ONLY** on application source code.
-- `/cipherpunk-implement` (and `/cipherpunk` during implementation/migration) holds **WRITE** authority to implement crypto boundary modules, `{ v, alg, kid }` envelopes, hybrid KEM/DSA wrappers, constant-time fixes, ingress TLS configs, telemetry counters, and zero-downtime re-encryption pipelines — completely standalone when solo, or coordinating cleanly alongside **NeckBeard**, **InfraSmith**, and **MeasureUp** when installed.
-- Never edit sibling `.<peer>.json` stores; consume `.neckbeard.json`, `.propellerhead.json`, `.tinfoil.json`, `.redline.json`, `.infrasmith.json`, `.rainmaker.json` read-only. Own `.cipherpunk.json` (strictly censored, zero secrets/URLs/IPs/paths).
+- `/cipherpunk-implement` (and `/cipherpunk` during implementation/migration) holds **WRITE** authority to implement crypto boundary modules, `{ v, alg, kid }` envelopes, hybrid KEM/DSA wrappers, constant-time fixes, ingress TLS configs, telemetry counters, and zero-downtime re-encryption pipelines — verified via KAT, tamper, and downgrade checks before completion, completely standalone when solo or coordinating alongside **NeckBeard**, **InfraSmith**, and **MeasureUp** when installed.
+- Never edit sibling `.<peer>.json` stores; consume `.neckbeard.json`, `.propellerhead.json`, `.tinfoil.json`, `.redline.json`, `.infrasmith.json`, `.rainmaker.json`, and `rustygraphify-out/graph.json` read-only. Own `.cipherpunk.json` (strictly censored, zero secrets/URLs/IPs/paths).
 
 ## Skills & Crew Wire
 

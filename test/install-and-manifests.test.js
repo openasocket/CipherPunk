@@ -93,10 +93,13 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
     const file = path.join(ROOT, 'skills', skill, 'SKILL.md');
     assert.ok(fs.existsSync(file), `Missing ${file}`);
     const content = fs.readFileSync(file, 'utf8');
+    assert.ok(Buffer.byteLength(content, 'utf8') <= 24576, `${file} exceeds 24 KiB`);
     const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
     assert.ok(fmMatch, `Missing YAML frontmatter in ${skill}`);
     const fm = fmMatch[1];
     assert.match(fm, /^disable-model-invocation:\s*true$/m, `${skill} must set disable-model-invocation: true`);
+    const rawDescLine = fm.match(/^description:\s*(.+)$/m);
+    assert.ok(rawDescLine && !rawDescLine[1].startsWith('|') && !rawDescLine[1].startsWith('>'), `${skill} must have single-line description`);
     const descMatch = fm.match(/^description:\s*"([^"]+)"$/m);
     assert.ok(descMatch, `${skill} missing quoted description`);
     const byteLen = Buffer.byteLength(descMatch[1], 'utf8');
@@ -108,9 +111,53 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
     assert.match(yamlText, /allow_implicit_invocation:\s*false\b/);
   }
 
+  // Context footprint budget: zero files in skills/, agents/, rules/, or AGENTS.md may exceed 24 KiB
+  const walkFiles = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkFiles(full));
+      else out.push(full);
+    }
+    return out;
+  };
+  for (const fp of [
+    path.join(ROOT, 'AGENTS.md'),
+    ...walkFiles(path.join(ROOT, 'skills')),
+    ...walkFiles(path.join(ROOT, 'agents')),
+    ...walkFiles(path.join(ROOT, 'rules')),
+  ]) {
+    assert.ok(fs.statSync(fp).size <= 24576, `${fp} exceeds 24 KiB context footprint budget`);
+  }
+
   const rootSkillBody = fs.readFileSync(path.join(ROOT, 'skills', 'cipherpunk', 'SKILL.md'), 'utf8');
   assert.ok(rootSkillBody.includes('Crew: CipherPunk <https://thecrewis.here/cipherpunk>'));
   assert.ok(rootSkillBody.includes('CREW_GIT_TRAILERS'));
+  for (const token of [
+    '[CIPHERPUNK-CRYPTO]',
+    '[CREW-PUSHBACK]',
+    '[CREW-SYNC]',
+    '.neckbeard.json',
+    '.propellerhead.json',
+    '.tinfoil.json',
+    '.redline.json',
+    '.infrasmith.json',
+    '.rainmaker.json',
+    'rustygraphify-out/graph.json',
+  ]) {
+    assert.ok(rootSkillBody.includes(token), `skills/cipherpunk/SKILL.md missing ${token}`);
+  }
+
+  // Posture split: audit & verify are strictly READ-ONLY; implement scopes WRITE + KAT/tamper/downgrade
+  const auditBody = fs.readFileSync(path.join(ROOT, 'skills', 'cipherpunk-audit', 'SKILL.md'), 'utf8');
+  const verifyBody = fs.readFileSync(path.join(ROOT, 'skills', 'cipherpunk-verify', 'SKILL.md'), 'utf8');
+  const implBody = fs.readFileSync(path.join(ROOT, 'skills', 'cipherpunk-implement', 'SKILL.md'), 'utf8');
+  assert.match(auditBody, /READ-ONLY/);
+  assert.match(verifyBody, /READ-ONLY/);
+  assert.match(implBody, /WRITE/);
+  assert.match(implBody, /KAT|kat/);
+  assert.match(implBody, /tamper/i);
+  assert.match(implBody, /downgrade/i);
 });
 
 test('both agents (cipherpunk-engineer and read-only cipherpunk-verifier) pass Crew frontmatter rules', () => {

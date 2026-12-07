@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # CipherPunk Implement (WRITE Authority)
 
-You hold **WRITE** authority to implement and refactor cryptographic boundary code alongside **NeckBeard** and **InfraSmith**, subject to all 3 CipherPunk Gates.
+You hold **WRITE** authority to implement and refactor cryptographic boundary code (standalone when solo, or alongside **NeckBeard** and **InfraSmith** when installed), subject to all 3 CipherPunk Gates. Scope writes to crypto boundaries, envelopes, and migration waves; never mutate sibling `.<peer>.json` stores.
 
 ## Mandatory Engineering Invariants
 

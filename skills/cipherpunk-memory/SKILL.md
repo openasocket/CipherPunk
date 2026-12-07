@@ -1,7 +1,7 @@
 ---
 name: cipherpunk-memory
 description: "Manage censored .cipherpunk.json crypto ledger, CBOM baseline diffs, exception expiries, and memory/agents/cipherpunk notes."
-argument-hint: "[status|sync|diff|prune]"
+argument-hint: "[status|sync|diff|inspect|pin|forget|reset]"
 disable-model-invocation: true
 ---
 
