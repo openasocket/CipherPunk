@@ -8,7 +8,11 @@ const path = require('path');
 const { scanRepository } = require('./cbom-scan');
 const { simulateWireBudget } = require('./wire-budget');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
-const { writeAtomicNoFollow } = require('../lib/fs-safe');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 
 const VALID_FLASHMOB_HOSTS = new Set([
   'antigravity',
@@ -157,7 +161,7 @@ function buildMigrationWaves(auditResult, wireBudget, options = {}) {
 function buildFlashmobRequest(options = {}) {
   const host = VALID_FLASHMOB_HOSTS.has(options.host) ? options.host : 'antigravity';
   const name = sanitizeSlug(options.flashmobName || 'cipherpunk-pqc-migration', 'cipherpunk-pqc-migration');
-  const useOfficialCryptoLane = Boolean(options.officialCryptoLane);
+  const useOfficialCryptoLane = options.officialCryptoLane !== false;
 
   const cryptoSlice = useOfficialCryptoLane
     ? {
@@ -251,24 +255,27 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
   const artifacts = {};
   if (options.outDir) {
     const outAbs = path.resolve(options.outDir);
+    assertNoAncestorSymlinks(outAbs, 'output directory');
+    assertNotSymlinkIfExists(outAbs, 'output directory');
     fs.mkdirSync(outAbs, { recursive: true });
     const planPath = path.join(outAbs, 'migration-plan.json');
     writeAtomicNoFollow(
       planPath,
       JSON.stringify({ executionMode: standalone ? 'standalone' : 'ensemble', installedPeers, waves, mosca: auditResult.mosca, wireBudget: wireBudget.summary }, null, 2) + '\n',
       'migration plan',
-      0o644
+      0o644,
+      outAbs
     );
     artifacts.migrationPlan = planPath;
 
     if (flashmob) {
       const fmPath = path.join(outAbs, 'plan.json');
-      writeAtomicNoFollow(fmPath, JSON.stringify(flashmob, null, 2) + '\n', 'CrewFlashMob plan.json', 0o644);
+      writeAtomicNoFollow(fmPath, JSON.stringify(flashmob, null, 2) + '\n', 'CrewFlashMob plan.json', 0o644, outAbs);
       artifacts.flashmobPlan = fmPath;
     }
   }
 
-  return {
+  const result = {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'plan',
@@ -281,6 +288,18 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     ...(flashmob ? { flashmob } : {}),
     artifacts,
   };
+
+  if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && result.flashmob) {
+    result.flashmob = {
+      name: flashmob.name,
+      host: flashmob.host,
+      lanes: flashmob.slices.map((s) => s.lane || (s.persona && s.persona.id) || s.id),
+      sliceCount: flashmob.slices.length,
+    };
+    result.truncated = true;
+  }
+
+  return result;
 }
 
 module.exports = {

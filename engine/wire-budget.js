@@ -5,7 +5,11 @@
 const fs = require('fs');
 const path = require('path');
 const { loadCatalog } = require('./datasets');
-const { readRegularFileBounded } = require('../lib/fs-safe');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  readRegularFileBounded,
+} = require('../lib/fs-safe');
 
 const LIMITS = Object.freeze({
   browserCookieBytes: 4096,
@@ -21,6 +25,21 @@ const DEFAULT_ALGORITHMS = Object.freeze([
   'ML-DSA-65',
   'SLH-DSA-SHA2-128s',
 ]);
+
+const ALGORITHM_ALIASES = Object.freeze({
+  'SLH-DSA-128s': 'SLH-DSA-SHA2-128s',
+  'SLH-DSA-128f': 'SLH-DSA-SHA2-128f',
+  'SLH-DSA-192s': 'SLH-DSA-SHA2-192s',
+  'SLH-DSA-256s': 'SLH-DSA-SHA2-256s',
+});
+
+function isCommentLine(trimmed, ext) {
+  if (!trimmed) return true;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return true;
+  if (ext === '.sql' && trimmed.startsWith('--')) return true;
+  if (ext === '.py' && trimmed.startsWith('#')) return true;
+  return false;
+}
 
 function base64UrlLen(rawBytes) {
   return Math.ceil((rawBytes * 4) / 3);
@@ -99,10 +118,18 @@ function evaluateAlgorithmBudget(algName, algSpec, customLimits = {}) {
 
 function scanDbColumnsInRepo(rootDir) {
   const columns = [];
-  if (!rootDir || !fs.existsSync(rootDir)) return columns;
+  if (!rootDir) return columns;
 
-  const stack = [path.resolve(rootDir)];
-  const skip = new Set(['.git', 'node_modules', '.local', 'dist', 'build', 'target', 'vendor']);
+  const absRoot = path.resolve(rootDir);
+  assertNoAncestorSymlinks(absRoot, 'wire-budget target directory');
+  const rootStat = assertNotSymlinkIfExists(absRoot, 'wire-budget target directory');
+  if (!rootStat) return columns;
+  if (!rootStat.isDirectory()) {
+    throw new Error(`wire-budget target is not a directory: ${absRoot}`);
+  }
+
+  const stack = [absRoot];
+  const skip = new Set(['.git', 'node_modules', '.local', '.maestro', '.crew', 'dist', 'build', 'target', 'vendor']);
   const schemaExts = new Set(['.sql', '.prisma', '.ts', '.js', '.py', '.go']);
 
   let scanned = 0;
@@ -114,31 +141,41 @@ function scanDbColumnsInRepo(rootDir) {
     } catch {
       continue;
     }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const ent of entries) {
       if (ent.isSymbolicLink()) continue;
       const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
         if (!skip.has(ent.name)) stack.push(full);
         continue;
       }
-      if (!ent.isFile()) continue;
+      if (!st.isFile()) continue;
       const ext = path.extname(ent.name).toLowerCase();
       if (!schemaExts.has(ext)) continue;
       scanned += 1;
 
       let text;
       try {
-        text = readRegularFileBounded(full, 256 * 1024, full, rootDir);
+        text = readRegularFileBounded(full, 256 * 1024, full, absRoot);
       } catch {
         continue;
       }
 
-      const rel = path.relative(rootDir, full).split(path.sep).join('/');
+      const rel = path.relative(absRoot, full).split(path.sep).join('/');
       const lines = text.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
-        // SQL: col_name VARCHAR(255)
-        const sqlMatch = line.match(/\b([a-zA-Z_][a-zA-Z0-9_]*(?:key|sig|signature|token|jwt|cert|cipher|ciphertext|kem|pubkey|public_key|envelope|wrapped|mac|digest)[a-zA-Z0-9_]*)\s+(?:VAR)?CHAR\s*\(\s*(\d+)\s*\)/i);
+        const trimmed = line.trim();
+        if (isCommentLine(trimmed, ext)) continue;
+        // SQL: col_name VARCHAR(255) / CHARACTER VARYING(255) / NVARCHAR(255) / VARBINARY(255)
+        const sqlMatch = trimmed.match(/\b([a-zA-Z_][a-zA-Z0-9_]*(?:key|sig|signature|token|jwt|cert|cipher|ciphertext|kem|pubkey|public_key|envelope|wrapped|mac|digest)[a-zA-Z0-9_]*)\s+(?:N?VAR(?:CHAR|BINARY)|CHARACTER\s+VARYING|N?CHAR|BINARY)\s*\(\s*(\d+)\s*\)/i);
         if (sqlMatch) {
           columns.push({
             file: rel,
@@ -150,7 +187,7 @@ function scanDbColumnsInRepo(rootDir) {
           continue;
         }
         // Prisma / ORM: publicKey String @db.VarChar(512)
-        const ormMatch = line.match(/\b([a-zA-Z_][a-zA-Z0-9_]*(?:key|sig|signature|token|jwt|cert|cipher|ciphertext|kem|pubkey|envelope)[a-zA-Z0-9_]*)\b[^\n]*?(?:VarChar|varchar|max_length|maxLength)\s*[=(]\s*(\d+)/i);
+        const ormMatch = trimmed.match(/\b([a-zA-Z_][a-zA-Z0-9_]*(?:key|sig|signature|token|jwt|cert|cipher|ciphertext|kem|pubkey|envelope)[a-zA-Z0-9_]*)\b[^\n]*?(?:VarChar|varchar|max_length|maxLength)\s*[=(]\s*(\d+)/i);
         if (ormMatch) {
           columns.push({
             file: rel,
@@ -166,10 +203,23 @@ function scanDbColumnsInRepo(rootDir) {
   return columns;
 }
 
+function fitWireBudgetOutput(payload, maxBytes = 8192) {
+  let out = { ...payload };
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') <= maxBytes) return out;
+  if (Array.isArray(out.columnOverflows)) {
+    out.columnOverflows = out.columnOverflows.slice();
+    while (out.columnOverflows.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+      out.columnOverflows.pop();
+      out.truncated = true;
+    }
+  }
+  return out;
+}
+
 function simulateWireBudget(targetDir = null, options = {}) {
   const catalog = loadCatalog({ enclave: options.enclave }).data;
   const requestedAlgs = Array.isArray(options.algorithms) && options.algorithms.length > 0
-    ? options.algorithms
+    ? options.algorithms.map((a) => ALGORITHM_ALIASES[a] || a)
     : DEFAULT_ALGORITHMS;
 
   const evaluations = [];
@@ -216,7 +266,7 @@ function simulateWireBudget(targetDir = null, options = {}) {
     dbColumnCount: columnOverflows.length,
   };
 
-  return {
+  return fitWireBudgetOutput({
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'wire-budget',
@@ -232,14 +282,16 @@ function simulateWireBudget(targetDir = null, options = {}) {
         ? 'ML-DSA/SLH-DSA JWTs exceed 4 KiB browser cookie limits; use opaque session handles or HMAC-SHA-256 cookies for browsers.'
         : 'Selected algorithms fit within 4 KiB browser cookie budget.',
     },
-  };
+  });
 }
 
 module.exports = {
   LIMITS,
   DEFAULT_ALGORITHMS,
+  ALGORITHM_ALIASES,
   base64UrlLen,
   evaluateAlgorithmBudget,
   scanDbColumnsInRepo,
+  fitWireBudgetOutput,
   simulateWireBudget,
 };

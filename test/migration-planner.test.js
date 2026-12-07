@@ -44,6 +44,8 @@ test('--emit-flashmob payload achieves 100% schema parity with CrewFlashMob/lib/
 
   const ids = req.slices.map((s) => s.id);
   assert.deepEqual(ids, ['cipherpunk', 'propellerhead', 'neckbeard', 'infrasmith', 'edgelord', 'measureup']);
+  const lanes = req.slices.map((s) => s.lane);
+  assert.deepEqual(lanes, ['crypto', 'decompose', 'implement', 'infra', 'audit', 'metrics']);
 
   // Verify writer slices have strictly disjoint ownership paths
   const writerPaths = req.slices.filter((s) => s.writes).flatMap((s) => s.owns);
@@ -59,7 +61,20 @@ test('--emit-flashmob payload achieves 100% schema parity with CrewFlashMob/lib/
     assert.equal(planned.coordinatorDoesTheWork, false);
     assert.equal(planned.separateWorkingCopies, true);
     assert.ok(planned.members.some((m) => m.handle === 'cipherpunk' && m.writes === true));
+    assert.ok(planned.members.some((m) => m.handle === 'cipherpunk-verifier' && m.writes === false));
     assert.ok(planned.members.some((m) => m.handle === 'edgelord' && m.writes === false));
     assert.ok(typeof planned.board === 'string' && planned.board.includes('<!-- crew-board:v1'));
+  }
+
+  // Symlink outDir must fail closed
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-plan-sym-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-plan-out-'));
+  try {
+    const symOut = path.join(tmp, 'sym-out');
+    fs.symlinkSync(outside, symOut);
+    assert.throws(() => generateMigrationPlan(tmp, { outDir: symOut, emitFlashmob: true }), /Refusing symlink/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });

@@ -62,3 +62,42 @@ test('wire-budget evaluates FIPS 203/204/205 & X-Wing sizes and flags cookie, he
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('wire-budget ignores commented schemas, resolves SLH-DSA aliases, enforces <= 8 KiB budget, and fails closed on symlinks', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-wire-harden-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-wire-out-'));
+  try {
+    // Commented lines must NOT trigger column overflows
+    fs.writeFileSync(path.join(tmp, 'comments.js'), [
+      '// Prisma / ORM: publicKey String @db.VarChar(512)',
+      '/* jwt_token VARCHAR(255) */',
+    ].join('\n'));
+
+    // Generate 60 real narrow SQL columns to verify <= 8 KiB stdout budget trimming
+    const sqlLines = ['CREATE TABLE many_keys ('];
+    for (let i = 0; i < 60; i += 1) {
+      sqlLines.push(`  user_pubkey_${i} CHARACTER VARYING(128),`);
+    }
+    sqlLines.push('  session_mac VARBINARY(64)\n);');
+    fs.writeFileSync(path.join(tmp, 'many.sql'), sqlLines.join('\n'));
+
+    const res = simulateWireBudget(tmp, {
+      algorithms: ['ML-KEM-768', 'X25519MLKEM768', 'ML-DSA-65', 'SLH-DSA-128f'],
+    });
+    const bytes = Buffer.byteLength(JSON.stringify(res), 'utf8');
+    assert.ok(bytes <= 8192, `Expected wire-budget JSON <= 8192 bytes, got ${bytes}`);
+    assert.equal(res.summary.overflows.dbColumnCount, 61);
+    assert.equal(res.truncated, true);
+    assert.ok(!res.columnOverflows.some((c) => c.file === 'comments.js'));
+    assert.ok(res.algorithms.some((a) => a.algorithm === 'SLH-DSA-SHA2-128f' && a.headerOverflow === true));
+    assert.ok(res.algorithms.some((a) => a.algorithm === 'X25519MLKEM768' && a.publicKeyBytes === 1216));
+
+    // Symlink target must fail closed
+    const sym = path.join(tmp, 'sym-dir');
+    fs.symlinkSync(outside, sym);
+    assert.throws(() => simulateWireBudget(sym), /Refusing symlink/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
