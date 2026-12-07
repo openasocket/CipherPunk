@@ -202,8 +202,15 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
     ['assets/pipeline.png', 1376, 768],
     ['assets/badge.png', 912, 56],
     ['assets/badge-dark.png', 912, 56],
-    ['assets/seal.png', 760, 364],
-    ['assets/seal-quinn.png', 760, 364],
+    ['assets/seal.png', 512, 512],
+    ['assets/seal-dark.png', 512, 512],
+    ['assets/seal-light.png', 512, 512],
+    ['assets/seal-quint.png', 512, 512],
+    ['assets/seal-quint-dark.png', 512, 512],
+    ['assets/seal-quint-light.png', 512, 512],
+    ['assets/seal-quinn.png', 512, 512],
+    ['assets/seal-quinn-dark.png', 512, 512],
+    ['assets/seal-quinn-light.png', 512, 512],
     ['assets/icons/icon-quint-1024.png', 1024, 1024],
     ['assets/icons/icon-quinn-1024.png', 1024, 1024],
     ['assets/icons/icon-quint-512.png', 512, 512],
@@ -235,7 +242,14 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
     'assets/badge.svg',
     'assets/badge-light.svg',
     'assets/seal.svg',
+    'assets/seal-dark.svg',
+    'assets/seal-light.svg',
+    'assets/seal-quint.svg',
+    'assets/seal-quint-dark.svg',
+    'assets/seal-quint-light.svg',
     'assets/seal-quinn.svg',
+    'assets/seal-quinn-dark.svg',
+    'assets/seal-quinn-light.svg',
     'assets/icons/quint.svg',
     'assets/icons/quinn.svg',
   ]) {
@@ -243,6 +257,47 @@ test('canonical hero character portraits, dual banners, diagrams, icons, and SVG
     assert.match(xml, /<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
     assert.doesNotMatch(xml, /<script\b/i);
   }
+
+  // Unified 512x512 serrated tax-stamp seal contract: dark-identity default + exact PNG/SVG parity
+  const sealStems = [
+    'seal',
+    'seal-dark',
+    'seal-light',
+    'seal-quint',
+    'seal-quint-dark',
+    'seal-quint-light',
+    'seal-quinn',
+    'seal-quinn-dark',
+    'seal-quinn-light',
+  ];
+  const sealPngBufs = {};
+  const sealSvgTexts = {};
+  for (const stem of sealStems) {
+    const pngBuf = fs.readFileSync(path.join(ROOT, 'assets', `${stem}.png`));
+    const svgText = fs.readFileSync(path.join(ROOT, 'assets', `${stem}.svg`), 'utf8');
+    assert.equal(pngBuf[25], 6, `assets/${stem}.png must be RGBA (colorType 6) for transparent outer canvas`);
+    assert.match(svgText, /width="512"/, `assets/${stem}.svg must declare width="512"`);
+    assert.match(svgText, /height="512"/, `assets/${stem}.svg must declare height="512"`);
+    assert.match(svgText, /viewBox="0 0 512 512"/, `assets/${stem}.svg must declare viewBox="0 0 512 512"`);
+    const b64Match = svgText.match(/href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
+    assert.ok(b64Match, `assets/${stem}.svg must embed lossless PNG data URI for exact parity`);
+    assert.equal(
+      Buffer.compare(Buffer.from(b64Match[1], 'base64'), pngBuf),
+      0,
+      `assets/${stem}.svg embedded PNG must be byte-identical to assets/${stem}.png`
+    );
+    sealPngBufs[stem] = pngBuf;
+    sealSvgTexts[stem] = svgText;
+  }
+  assert.equal(Buffer.compare(sealPngBufs['seal'], sealPngBufs['seal-dark']), 0, 'Dark-identity seal.png must match seal-dark.png');
+  assert.equal(Buffer.compare(sealPngBufs['seal'], sealPngBufs['seal-quint']), 0, 'seal.png must match seal-quint.png');
+  assert.equal(Buffer.compare(sealPngBufs['seal'], sealPngBufs['seal-quint-dark']), 0, 'seal.png must match seal-quint-dark.png');
+  assert.equal(Buffer.compare(sealPngBufs['seal-light'], sealPngBufs['seal-quint-light']), 0, 'seal-light.png must match seal-quint-light.png');
+  assert.notEqual(Buffer.compare(sealPngBufs['seal-dark'], sealPngBufs['seal-light']), 0, 'seal-dark.png and seal-light.png must differ');
+  assert.equal(Buffer.compare(sealPngBufs['seal-quinn'], sealPngBufs['seal-quinn-dark']), 0, 'Dark-identity seal-quinn.png must match seal-quinn-dark.png');
+  assert.notEqual(Buffer.compare(sealPngBufs['seal-quinn-dark'], sealPngBufs['seal-quinn-light']), 0, 'seal-quinn-dark.png and seal-quinn-light.png must differ');
+  assert.equal(sealSvgTexts['seal'], sealSvgTexts['seal-dark'], 'Dark-identity seal.svg must match seal-dark.svg');
+  assert.equal(sealSvgTexts['seal-quinn'], sealSvgTexts['seal-quinn-dark'], 'Dark-identity seal-quinn.svg must match seal-quinn-dark.svg');
 });
 
 test('9-harness installer --dry-run, real isolated sync (Antigravity 1x skills mode + Crew Registry), and symlink fail-closed', () => {
