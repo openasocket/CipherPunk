@@ -218,6 +218,24 @@ test('tls-cert-probe blocks IPv4-mapped SSRF, expired/symlink attestations, and 
     fs.symlinkSync(expiredPath, symAtt);
     assert.equal(verifyScopeAttestation(symAtt, 'staging.example.test').code, 'ATTESTATION_UNREADABLE');
 
+    const malformedPath = path.join(tmp, 'malformed.json');
+    fs.writeFileSync(malformedPath, '{not-valid-json');
+    assert.equal(verifyScopeAttestation(malformedPath, 'staging.example.test').code, 'ATTESTATION_UNREADABLE');
+
+    const badSchemaPath = path.join(tmp, 'bad-schema.json');
+    fs.writeFileSync(badSchemaPath, JSON.stringify({ kind: 'wrong-kind', schemaVersion: 99 }));
+    assert.equal(verifyScopeAttestation(badSchemaPath, 'staging.example.test').code, 'ATTESTATION_INVALID_SCHEMA');
+
+    // End-to-end probeTlsEndpoint rejects expired and malformed attestations fail-closed
+    await assert.rejects(
+      () => probeTlsEndpoint({ host: 'staging.example.test', port: 443, attestation: expiredPath }),
+      (err) => err && err.code === 'ATTESTATION_EXPIRED'
+    );
+    await assert.rejects(
+      () => probeTlsEndpoint({ host: 'staging.example.test', port: 443, attestation: malformedPath }),
+      (err) => err && err.code === 'ATTESTATION_UNREADABLE'
+    );
+
     // CLI subprocess with CREW_ENCLAVE=1 returns structured JSON error on stderr + non-zero exit code
     const cliPath = path.resolve(__dirname, '..', 'engine', 'cli.js');
     const res = spawnSync(process.execPath, [cliPath, 'probe', '--host', '127.0.0.1', '--port', '443', '--json'], {
@@ -229,6 +247,39 @@ test('tls-cert-probe blocks IPv4-mapped SSRF, expired/symlink attestations, and 
     const errJson = JSON.parse(res.stderr.trim());
     assert.equal(errJson.ok, false);
     assert.equal(errJson.error.code, 'ENCLAVE_NETWORK_BLOCKED');
+
+    // CLI subprocess with --enclave flag also hard-blocks network probe
+    const resFlag = spawnSync(process.execPath, [cliPath, 'probe', '--host', '127.0.0.1', '--port', '443', '--enclave', '--json'], {
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(resFlag.status, 1);
+    const flagErr = JSON.parse(resFlag.stderr.trim());
+    assert.equal(flagErr.error.code, 'ENCLAVE_NETWORK_BLOCKED');
+
+    // CLI kat, datasets, and doctor all strictly enforce <= 8192 B UTF-8 JSON stdout
+    for (const args of [['kat', '--json'], ['datasets', '--json'], ['datasets', '--verify', '--json'], ['doctor', '--json']]) {
+      const cliOut = await runCli(args, { ...process.env, CREW_CONFIG_DIR: tmp });
+      assert.equal(cliOut.exitCode, 0, `Expected exit 0 for ${args.join(' ')}`);
+      const bytes = Buffer.byteLength(cliOut.text, 'utf8');
+      assert.ok(bytes <= MAX_STDOUT_JSON_BYTES, `${args.join(' ')} exceeded 8 KiB (${bytes} B)`);
+      JSON.parse(cliOut.text);
+    }
+
+    // Tampered disk catalog returns deterministic non-zero exit via CLI datasets --verify
+    const dsDir = path.join(tmp, 'datasets');
+    fs.mkdirSync(dsDir, { recursive: true });
+    const badCatalog = JSON.parse(JSON.stringify(CATALOG_DATA));
+    badCatalog.algorithms['ML-KEM-768'].ciphertextBytes = 1;
+    fs.writeFileSync(path.join(dsDir, 'pqc-nist-catalog.json'), JSON.stringify({ sha256: PINNED_CATALOG_SHA256, data: badCatalog }));
+    const verifyTamper = spawnSync(process.execPath, [cliPath, 'datasets', '--verify', '--json'], {
+      env: { ...process.env, CREW_CONFIG_DIR: tmp },
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(verifyTamper.status, 1);
+    const tamperErr = JSON.parse(verifyTamper.stderr.trim());
+    assert.equal(tamperErr.error.code, 'CATALOG_INTEGRITY_FAILED');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

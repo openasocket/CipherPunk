@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { scanRepository } = require('../engine/cbom-scan');
 const { runCli, MAX_STDOUT_JSON_BYTES } = require('../engine/cli');
+const { resolveContainedPath } = require('../lib/fs-safe');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -102,6 +103,17 @@ test('cbom-scan detects classical bugs (CP-CLS-001..007) and PQC rules (CP-PQC-0
     // SARIF 2.1.0 schema & artifact emission
     assert.equal(res.sarif.version, '2.1.0');
     assert.equal(res.sarif.runs[0].tool.driver.name, 'CipherPunk');
+    assert.ok(Array.isArray(res.sarif.runs[0].tool.driver.rules) && res.sarif.runs[0].tool.driver.rules.length >= 13);
+    assert.ok(Array.isArray(res.sarif.runs[0].results) && res.sarif.runs[0].results.length >= 13);
+    for (const r of res.sarif.runs[0].results) {
+      assert.ok(typeof r.ruleId === 'string' && /^CP-(CLS|PQC)-\d{3}$/.test(r.ruleId));
+      assert.ok(['error', 'warning', 'note'].includes(r.level));
+      assert.ok(typeof r.message?.text === 'string' && r.message.text.length > 0);
+      const phys = r.locations?.[0]?.physicalLocation;
+      assert.ok(phys && typeof phys.artifactLocation?.uri === 'string');
+      assert.ok(!phys.artifactLocation.uri.startsWith('/') && !phys.artifactLocation.uri.includes('..'));
+      assert.ok(Number.isInteger(phys.region?.startLine) && phys.region.startLine >= 1);
+    }
     assert.ok(fs.existsSync(res.artifacts.cbom));
     assert.ok(fs.existsSync(res.artifacts.sarif));
     assert.ok(fs.existsSync(res.artifacts.cryptoMd));
@@ -236,8 +248,42 @@ test('cbom-scan enforces precision on safe code, runtime matrix (oqs-provider/Ja
     const symOut = path.join(tmp, 'sym-out');
     fs.symlinkSync(outsideDir, symOut);
     assert.throws(() => scanRepository(tmp, { outDir: symOut }), /Refusing symlink/);
+
+    // In-repo symlinked file pointing outside repo MUST be ignored (never read outside boundary)
+    const outsideVuln = path.join(outsideDir, 'outside_ecb.js');
+    fs.writeFileSync(outsideVuln, "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    const symFile = path.join(tmp, 'escaped_symlink.js');
+    fs.symlinkSync(outsideVuln, symFile);
+    const resAfterSym = scanRepository(tmp, { nowMs: Date.parse('2026-12-07T00:00:00Z') });
+    assert.equal(resAfterSym.findings.some((f) => f.file === 'escaped_symlink.js'), false);
+
+    // Path-traversal containment rejects escaping relative paths fail-closed
+    assert.throws(() => resolveContainedPath(tmp, '../outside-secret.js', 'scan path'), /escapes|traversal|outside/i);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('cbom-scan degrades Mosca HNDL gracefully without sibling ledgers and honors --enclave CLI <= 8 KiB budget', async () => {
+  const tmp = makeTempDir('cp-mosca-deg-');
+  try {
+    fs.writeFileSync(path.join(tmp, 'svc.js'), "const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });\n");
+    const defaultRes = scanRepository(tmp);
+    assert.equal(defaultRes.mosca.X_source, 'default');
+    assert.deepEqual(defaultRes.summary.siblingsDetected, []);
+
+    const overrideRes = scanRepository(tmp, { retentionYears: 15 });
+    assert.equal(overrideRes.mosca.X_retentionYears, 15);
+    assert.equal(overrideRes.mosca.hndlNistExposed, true);
+
+    const cliRes = await runCli(['audit', tmp, '--enclave', '--json']);
+    assert.equal(cliRes.exitCode, 0);
+    assert.ok(Buffer.byteLength(cliRes.text, 'utf8') <= MAX_STDOUT_JSON_BYTES);
+    const parsed = JSON.parse(cliRes.text);
+    assert.equal(parsed.enclave, true);
+    assert.equal(parsed.counts.pqc, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

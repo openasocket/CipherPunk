@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { simulateWireBudget } = require('../engine/wire-budget');
+const { runCli, MAX_STDOUT_JSON_BYTES } = require('../engine/cli');
 
 test('wire-budget evaluates FIPS 203/204/205 & X-Wing sizes and flags cookie, header, JWT, DB VARCHAR, and MTU overflows', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-wire-'));
@@ -99,5 +100,29 @@ test('wire-budget ignores commented schemas, resolves SLH-DSA aliases, enforces 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('CLI wire-budget --json enforces <= 8 KiB compact JSON stdout cap on large schema sets', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-wire-cli-'));
+  try {
+    const lines = ['CREATE TABLE wide_keys ('];
+    for (let i = 0; i < 80; i += 1) {
+      lines.push(`  jwt_token_${i} VARCHAR(256),`);
+    }
+    lines.push('  user_pubkey VARCHAR(512)\n);');
+    fs.writeFileSync(path.join(tmp, 'schema.sql'), lines.join('\n'));
+
+    const res = await runCli(['wire-budget', tmp, '--json']);
+    assert.equal(res.exitCode, 0);
+    const bytes = Buffer.byteLength(res.text, 'utf8');
+    assert.ok(bytes <= MAX_STDOUT_JSON_BYTES, `Expected <= ${MAX_STDOUT_JSON_BYTES} B, got ${bytes}`);
+    const parsed = JSON.parse(res.text);
+    assert.equal(parsed.persona, 'cipherpunk');
+    assert.equal(parsed.wireEnvelope, '[CIPHERPUNK-CRYPTO]');
+    assert.equal(parsed.summary.overflows.dbColumnCount, 81);
+    assert.match(parsed.summary.jwtGuidance, /opaque|HMAC/i);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

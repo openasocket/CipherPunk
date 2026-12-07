@@ -265,6 +265,27 @@ test('9-harness installer --dry-run, real isolated sync (Antigravity 1x skills m
     const agyManifest = JSON.parse(fs.readFileSync(path.join(agyDir, 'plugin.json'), 'utf8'));
     assert.equal('agents' in agyManifest, false);
 
+    // rules/AGENTS.md byte-identity across source and synced harness plugin trees
+    const srcRulesAgents = fs.readFileSync(path.join(ROOT, 'rules', 'AGENTS.md'));
+    assert.ok(srcRulesAgents.byteLength > 0 && srcRulesAgents.byteLength <= 24576);
+    assert.match(srcRulesAgents.toString('utf8'), /Zero Custom Primitives/);
+    assert.match(srcRulesAgents.toString('utf8'), /Grounded Candor/);
+    const agyRulesAgents = fs.readFileSync(path.join(agyDir, 'rules', 'AGENTS.md'));
+    assert.equal(Buffer.compare(srcRulesAgents, agyRulesAgents), 0, 'Antigravity rules/AGENTS.md must be byte-identical to repo rules/AGENTS.md');
+    const cursorRulesAgents = fs.readFileSync(path.join(tmpHome, '.cursor', 'plugins', 'cipherpunk', 'rules', 'AGENTS.md'));
+    assert.equal(Buffer.compare(srcRulesAgents, cursorRulesAgents), 0, 'Cursor rules/AGENTS.md must be byte-identical to repo rules/AGENTS.md');
+
+    // CLI subprocess check for scripts/install-all.js --dry-run --json (9 harnesses + 1x Antigravity skills default)
+    const dryCliOut = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'install-all.js'), '--dry-run', '--json'], {
+      env,
+      encoding: 'utf8',
+    });
+    const dryCliJson = JSON.parse(dryCliOut);
+    assert.equal(dryCliJson.results.length, 9);
+    const agyDry = dryCliJson.results.find((r) => r.id === 'antigravity');
+    assert.ok(agyDry && /mode=skills/.test(agyDry.action), `Expected Antigravity skills default in dry-run, got ${JSON.stringify(agyDry)}`);
+    assert.equal(dryCliJson.errors.length, 0);
+
     // Crew registry descriptor stripped installerTargets & tooling
     const regFile = path.join(tmpHome, '.config', 'crew', 'registry', 'personas', 'cipherpunk.json');
     assert.ok(fs.existsSync(regFile));
@@ -320,6 +341,17 @@ test('install-tools.js enforces zero curl|sh, shell:false, enclave safety, and l
     assert.equal(res.shellUsed, false);
     const catalogEntry = res.results.find((r) => r.id === 'pqc-nist-catalog');
     assert.equal(catalogEntry.verified, true);
+
+    // CLI subprocess check for scripts/install-tools.js --check --dry-run --enclave --json
+    const toolsCliOut = execFileSync(
+      process.execPath,
+      [path.join(ROOT, 'scripts', 'install-tools.js'), '--check', '--dry-run', '--enclave', '--json'],
+      { env: isoEnv, encoding: 'utf8' }
+    );
+    const toolsCliJson = JSON.parse(toolsCliOut);
+    assert.equal(toolsCliJson.enclave, true);
+    assert.equal(toolsCliJson.shellUsed, false);
+    assert.ok(toolsCliJson.results.some((r) => r.id === 'pqc-nist-catalog' && r.verified === true));
 
     // Enclave mode (both --enclave and CREW_ENCLAVE=1) hard-blocks outbound installs
     const blocked = runToolInstaller({ check: false, dryRun: false, tools: ['cbomkit'], env: { ...isoEnv, CREW_ENCLAVE: '1' } });
@@ -377,9 +409,41 @@ test('session-start solo budget, ensemble deferral, and dormant prompt/subagent 
     assert.equal(handleSessionStart({ session_id: 'off-session', cwd: emptyWs }, { ...baseEnv, CIPHERPUNK_LEVEL: 'off' }), '');
     assert.equal(handleSessionStart({ session_id: 'standby-session', cwd: emptyWs }, { ...baseEnv, CREW_STANDBY: '1' }), '');
 
-    // Dormant subagent & unrelated prompts emit 0 bytes
+    // Dormant subagent & unrelated prompts emit 0 bytes (both in-process and CLI subprocess stdout)
     assert.equal(handleSubagentStart({ agent_type: 'explore' }), '');
     assert.equal(handlePrompt({ prompt: 'refactor my CSS buttons', session_id: 'dormant-test-session' }, baseEnv), '');
+
+    const standbySessionOut = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'session-start.js')], {
+      input: JSON.stringify({ session_id: 'cli-standby', cwd: emptyWs }),
+      cwd: emptyWs,
+      env: { ...baseEnv, CREW_STANDBY: '1' },
+      encoding: 'utf8',
+    });
+    assert.equal(Buffer.byteLength(standbySessionOut, 'utf8'), 0, 'session-start standby must emit 0 bytes');
+
+    const dormantSubagentOut = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'subagent-start.js')], {
+      input: JSON.stringify({ agent_type: 'explore', session_id: 'cli-standby' }),
+      cwd: emptyWs,
+      env: baseEnv,
+      encoding: 'utf8',
+    });
+    assert.equal(Buffer.byteLength(dormantSubagentOut, 'utf8'), 0, 'dormant subagent-start must emit 0 bytes');
+
+    const dormantPromptOut = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'prompt.js')], {
+      input: JSON.stringify({ prompt: 'rename button color to blue', session_id: 'cli-standby' }),
+      cwd: emptyWs,
+      env: baseEnv,
+      encoding: 'utf8',
+    });
+    assert.equal(Buffer.byteLength(dormantPromptOut, 'utf8'), 0, 'dormant prompt hook must emit 0 bytes');
+
+    const cleanGuardOut = execFileSync(process.execPath, [path.join(ROOT, 'hooks', 'guard.js')], {
+      input: JSON.stringify({ session_id: 'cli-standby', cwd: emptyWs, tool_name: 'Write', tool_input: { file_path: 'src/app.js', content: 'export const x = 1;\n' } }),
+      cwd: emptyWs,
+      env: { ...baseEnv, CREW_SESSION_STATE_DIR: path.join(tmpDir, 'guard-state') },
+      encoding: 'utf8',
+    });
+    assert.equal(Buffer.byteLength(cleanGuardOut, 'utf8'), 0, 'allowed guard hook must emit 0 bytes');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

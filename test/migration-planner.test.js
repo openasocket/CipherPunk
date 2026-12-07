@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { generateMigrationPlan, buildFlashmobRequest } = require('../engine/migration-planner');
+const { runCli, MAX_STDOUT_JSON_BYTES } = require('../engine/cli');
 
 test('migration-planner emits strict 4-wave DAG ordering (Wave 0 -> Wave 1 -> Wave 2 -> Wave 3 -> Wave 4)', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-plan-'));
@@ -28,8 +29,43 @@ test('migration-planner emits strict 4-wave DAG ordering (Wave 0 -> Wave 1 -> Wa
       assert.ok(Array.isArray(w.exitCriteria) && w.exitCriteria.length >= 2);
     }
 
+    // Wave 3 emits envelope version telemetry counters; Wave 4 gates classical fallback removal on telemetry (and MeasureUp when installed)
+    assert.ok(plan.waves[3].tasks.some((t) => /v1_read_count/.test(t) && /v2_read_count/.test(t)));
+    assert.match(plan.waves[4].name, /Telemetry-Gated Classical Fallback Removal/);
+
+    const withMeasureUp = generateMigrationPlan(tmp, {
+      installedPeers: ['cipherpunk', 'measureup', 'edgelord'],
+      standalone: false,
+    });
+    assert.match(withMeasureUp.waves[4].name, /MeasureUp Telemetry-Gated Classical Fallback Removal/);
+    assert.ok(withMeasureUp.waves[4].owners.includes('measureup'));
+    assert.ok(withMeasureUp.waves[4].exitCriteria.some((c) => /MeasureUp/.test(c)));
+
     assert.ok(fs.existsSync(plan.artifacts.migrationPlan));
     assert.ok(fs.existsSync(plan.artifacts.flashmobPlan));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('CLI plan --emit-flashmob --json enforces <= 8 KiB stdout cap and writes valid disjoint plan artifact', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-plan-cli-'));
+  const outDir = path.join(tmp, 'out');
+  try {
+    fs.writeFileSync(path.join(tmp, 'auth.js'), "const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });\n");
+    const res = await runCli(['plan', tmp, '--emit-flashmob', '--host', 'antigravity', '--out', outDir, '--json']);
+    assert.equal(res.exitCode, 0);
+    const bytes = Buffer.byteLength(res.text, 'utf8');
+    assert.ok(bytes <= MAX_STDOUT_JSON_BYTES, `Expected <= ${MAX_STDOUT_JSON_BYTES} B, got ${bytes}`);
+    const parsed = JSON.parse(res.text);
+    assert.equal(parsed.persona, 'cipherpunk');
+    assert.equal(parsed.wireEnvelope, '[CIPHERPUNK-CRYPTO]');
+    assert.equal(parsed.waves.length, 5);
+    assert.ok(fs.existsSync(path.join(outDir, 'plan.json')));
+    const fmReq = JSON.parse(fs.readFileSync(path.join(outDir, 'plan.json'), 'utf8'));
+    assert.deepEqual(fmReq.slices.map((s) => s.lane), ['crypto', 'decompose', 'implement', 'infra', 'audit', 'metrics']);
+    const writerOwns = fmReq.slices.filter((s) => s.writes).flatMap((s) => s.owns);
+    assert.equal(new Set(writerOwns).size, writerOwns.length);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
