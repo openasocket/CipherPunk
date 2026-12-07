@@ -475,8 +475,12 @@ function parseCliArgs(argv = []) {
     else if (arg === '--json') opts.json = true;
     else if (arg === '--no-pull') { /* compatibility flag */ }
     else if (arg === '--help' || arg === '-h') opts.help = true;
-    else if (arg.startsWith('--antigravity-mode=')) {
-      opts.antigravityMode = normalizeAntigravityMode(arg.slice('--antigravity-mode='.length));
+    else if (arg === '--antigravity-mode' || arg.startsWith('--antigravity-mode=')) {
+      const rawMode = arg.includes('=') ? arg.slice('--antigravity-mode='.length) : argv[++i];
+      if (rawMode === undefined) {
+        throw new Error('Invalid --antigravity-mode: expected "skills" or "agents"');
+      }
+      opts.antigravityMode = normalizeAntigravityMode(rawMode);
     } else if (arg === '--harness' || arg === '--harnesses' || arg.startsWith('--harness=') || arg.startsWith('--harnesses=')) {
       const hasEq = arg.includes('=');
       const flagName = hasEq ? arg.slice(0, arg.indexOf('=')) : arg;
@@ -505,6 +509,7 @@ function syncCliShim(home, opts) {
   if (opts.dryRun) {
     return { targetPath: shimPath, action: `would install CLI shim ${shimPath}` };
   }
+  assertNoAncestorSymlinks(binDir, 'CLI shim bin directory', home);
   fs.mkdirSync(binDir, { recursive: true });
   writeAtomicNoFollow(shimPath, content, 'cipherpunk CLI shim', isWin ? 0o644 : 0o755, home);
   if (!isWin) {

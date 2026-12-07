@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { syncAllHarnesses, SUPPORTED_HARNESSES, registerPersonaPresence } = require('../scripts/install-all');
+const { syncAllHarnesses, SUPPORTED_HARNESSES, registerPersonaPresence, parseCliArgs } = require('../scripts/install-all');
 const { runToolInstaller, TOOL_CATALOG } = require('../scripts/install-tools');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
 const { handleSessionStart } = require('../hooks/session-start');
@@ -293,20 +293,52 @@ test('9-harness installer --dry-run, real isolated sync (Antigravity 1x skills m
 });
 
 test('install-tools.js enforces zero curl|sh, shell:false, enclave safety, and lstatSync fail-closed', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'scripts', 'install-tools.js'), 'utf8');
-  assert.doesNotMatch(src, /curl\s+[^|\n]*\|\s*(?:ba)?sh/i);
-  assert.doesNotMatch(src, /shell\s*:\s*true/);
+  for (const rel of ['scripts/install-all.js', 'scripts/install-tools.js']) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(src, /(curl|wget)[^\n]*\|\s*(?:ba)?sh/i, `${rel} must not contain piped remote shell patterns`);
+    assert.doesNotMatch(src, /shell\s*:\s*true/, `${rel} must not use shell: true`);
+  }
   assert.ok(Object.keys(TOOL_CATALOG).includes('pqc-nist-catalog'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('openssl'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('oqs-provider'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('cbomkit'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('testssl'));
 
-  const res = runToolInstaller({ check: true, enclave: true });
-  assert.equal(res.enclave, true);
-  assert.equal(res.shellUsed, false);
-  const catalogEntry = res.results.find((r) => r.id === 'pqc-nist-catalog');
-  assert.equal(catalogEntry.verified, true);
+  // parseCliArgs accepts both = and space-separated --antigravity-mode, --no-pull, --harness
+  const parsedSpace = parseCliArgs(['--antigravity-mode', 'skills', '--no-pull', '--dry-run', '--harness', 'antigravity,claude']);
+  assert.equal(parsedSpace.antigravityMode, 'skills');
+  assert.equal(parsedSpace.dryRun, true);
+  assert.deepEqual(parsedSpace.harnesses, ['antigravity', 'claude']);
+  const parsedEq = parseCliArgs(['--antigravity-mode=agents']);
+  assert.equal(parsedEq.antigravityMode, 'agents');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-tools-'));
+  try {
+    const isoEnv = { HOME: tmpHome, PATH: '' };
+    const res = runToolInstaller({ check: true, enclave: true, env: isoEnv });
+    assert.equal(res.enclave, true);
+    assert.equal(res.shellUsed, false);
+    const catalogEntry = res.results.find((r) => r.id === 'pqc-nist-catalog');
+    assert.equal(catalogEntry.verified, true);
+
+    // Enclave mode (both --enclave and CREW_ENCLAVE=1) hard-blocks outbound installs
+    const blocked = runToolInstaller({ check: false, dryRun: false, tools: ['cbomkit'], env: { ...isoEnv, CREW_ENCLAVE: '1' } });
+    assert.equal(blocked.enclave, true);
+    const cbomkit = blocked.results.find((r) => r.id === 'cbomkit');
+    assert.equal(cbomkit.blockedByEnclave, true);
+
+    // lstatSync symlink fail-closed on cache directory
+    const symTarget = path.join(tmpHome, 'outside');
+    fs.mkdirSync(symTarget, { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.config', 'crew', 'cache'), { recursive: true });
+    fs.symlinkSync(symTarget, path.join(tmpHome, '.config', 'crew', 'cache', 'cipherpunk'));
+    assert.throws(
+      () => runToolInstaller({ check: true, enclave: true, env: isoEnv }),
+      /Refusing symlink/
+    );
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });
 
 test('session-start solo budget, ensemble deferral, and dormant prompt/subagent 0-byte standby', () => {

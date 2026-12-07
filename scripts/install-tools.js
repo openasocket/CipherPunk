@@ -3,7 +3,7 @@
 // Optional External Crypto Tool & Dataset Installer for CipherPunk (scripts/install-tools.js).
 // Tools: openssl, oqs-provider, cbomkit, testssl, pqc-nist-catalog.
 // Security invariants:
-//   - Zero curl|sh or piped remote shell installers
+//   - Zero piped remote shell installers (never pipe remote downloads to sh/bash)
 //   - shell: false everywhere with strict argument arrays
 //   - Supports --check, --dry-run, --enclave, --tools, --json
 //   - lstatSync symlink fail-closed on cache/catalog paths
@@ -93,6 +93,23 @@ function scrubEnv(env = process.env) {
     if (!SCRUBBED_ENV_KEYS.has(k.toUpperCase())) out[k] = v;
   }
   return out;
+}
+
+function detectOqsProvider(opensslBin, env = process.env) {
+  if (!opensslBin) return false;
+  try {
+    const res = spawnSync(opensslBin, ['list', '-providers'], {
+      env: scrubEnv(env),
+      encoding: 'utf8',
+      shell: false,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (res.status !== 0) return false;
+    return /\boqsprovider\b/i.test(String(res.stdout || ''));
+  } catch {
+    return false;
+  }
 }
 
 function findBinary(name, env = process.env) {
@@ -193,6 +210,9 @@ function runToolInstaller(options = {}) {
     for (const b of spec.binaries) {
       foundBin = findBinary(b, env);
       if (foundBin) break;
+    }
+    if (spec.kind === 'provider' && id === 'oqs-provider') {
+      foundBin = detectOqsProvider(foundBin, env) ? foundBin : null;
     }
 
     const platformRecipes = spec.recipes[platform] || [];
