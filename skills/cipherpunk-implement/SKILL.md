@@ -22,6 +22,6 @@ You hold **WRITE** authority to implement and refactor cryptographic boundary co
 4. **Budget PQC wire sizes.** If ML-DSA-65 JWTs (~3.3 KiB sig + 1.95 KiB pk) overflow 4 KiB browser cookies or 8 KiB HTTP headers, switch browser session tokens to opaque server-side handles or HMAC-SHA-256 session cookies and keep ML-DSA for offline/service-to-service artifacts.
 5. **Zero-downtime re-encryption.** Always land dual-read/dual-verify before switching writes, and make background re-encryption idempotent and resumable.
 
-## Verification Gate
+## Verification Gate & Handoffs
 
-Before finishing, run `node engine/cli.js kat --json` and `/cipherpunk-verify` (read-only) to prove round-trip, tamper rejection, downgrade rejection, and dual-read compatibility. Emit `[CIPHERPUNK-CRYPTO]` and `[CREW-SYNC]`.
+Stay strictly scoped to **cryptography and its application usage**. Before finishing, run `node engine/cli.js kat --json`, `/cipherpunk-verify` (read-only), and `node engine/cli.js handoff <target-dir> --out .local/cipherpunk --json` to prove round-trip, tamper rejection, downgrade rejection, and dual-read compatibility, and hand off any remaining downstream work (DB schema widening -> `PropellerHead`, edge TLS/KMS -> `InfraSmith`, adversarial negative tests -> `EdgeLord`, service call-site refactors -> `NeckBeard`, telemetry counters -> `MeasureUp`, SARIF ingest -> `TinFoil`, latency/MTU benchmarks -> `RedLine`, exception governance -> `RainMaker`) via `.crew/flashmob/<name>/board.md` (when in FlashMob) or the **Cross-Agent Handoffs** summary (when solo). Emit `[CIPHERPUNK-CRYPTO]` and `[CREW-SYNC]`.

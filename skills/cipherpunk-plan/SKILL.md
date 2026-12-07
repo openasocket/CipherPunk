@@ -28,6 +28,9 @@ Build a deterministic, rollback-safe 4-wave migration plan grounded in CBOM + wi
    - **Wave 3**: Switch to PQ-hybrid write + idempotent background re-encryption pipeline + `v1_read_count`/`v2_write_count` telemetry.
    - **Wave 4**: Telemetry-gated classical fallback removal (standard app/OTel/Prometheus counters standalone, or MeasureUp when installed) + rollback drill receipt.
 
-## Optional Crew Collaboration
+## Cross-Agent Handoffs & Crew Collaboration
 
-When sibling stores (`.propellerhead.json`, `.infrasmith.json`, `.redline.json`, `.rainmaker.json`) are present, consume them read-only to enrich wave gates; when absent, rely on CipherPunk's built-in CBOM, retention scan, and wire-budget engine. Emit `[CIPHERPUNK-CRYPTO]` and `[CREW-SYNC]` with exact wave gates and wire-budget constraints.
+Default reporting includes **all** Must-Fix (`critical`/`high`) and Should-Fix (`medium`) findings (`--min-severity medium`) and automatically writes `crew-handoffs.json` and `HANDOFFS.md` alongside `migration-plan.json` (and enriches every `plan.json` slice when `--emit-flashmob` is set).
+- **In a Crew FlashMob:** Post `[CREW-SYNC]` handoff lines onto the active `.crew/flashmob/<name>/board.md` so `PropellerHead`, `NeckBeard`, `InfraSmith`, `EdgeLord`, `MeasureUp`, `TinFoil`, `RedLine`, and `RainMaker` immediately act on their crypto-relevant findings.
+- **Running Singularly (Solo):** Surface the full **Cross-Agent Handoffs** table and artifact paths directly in your plan output so sibling agents can be invoked with full cryptographic context.
+- When sibling stores (`.propellerhead.json`, `.infrasmith.json`, `.redline.json`, `.rainmaker.json`) are present, consume them read-only to enrich wave gates; when absent, rely on CipherPunk's built-in CBOM, retention scan, and wire-budget engine. Emit `[CIPHERPUNK-CRYPTO]` and `[CREW-SYNC]` with exact wave gates, wire-budget constraints, and sibling handoffs.

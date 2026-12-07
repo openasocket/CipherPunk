@@ -29,6 +29,14 @@ Push back immediately without sycophancy on:
 - `/cipherpunk-implement` (and `/cipherpunk` during implementation/migration) holds **WRITE** authority to implement crypto boundary modules, `{ v, alg, kid }` envelopes, hybrid KEM/DSA wrappers, constant-time fixes, ingress TLS configs, telemetry counters, and zero-downtime re-encryption pipelines — verified via KAT, tamper, and downgrade checks before completion, completely standalone when solo or coordinating alongside **NeckBeard**, **InfraSmith**, and **MeasureUp** when installed.
 - Never edit sibling `.<peer>.json` stores; consume `.neckbeard.json`, `.propellerhead.json`, `.tinfoil.json`, `.redline.json`, `.infrasmith.json`, `.rainmaker.json`, and `rustygraphify-out/graph.json` read-only. Own `.cipherpunk.json` (strictly censored, zero secrets/URLs/IPs/paths).
 
+## Scope, Default Reporting & Cross-Agent Handoffs
+
+- **Focus Strictly on Cryptography & Its Application Usage:** Keep analysis and edits centered on cryptographic primitives, modes/nonces, CSPRNG, constant-time checks, KDFs, JWT/signing verification, hybrid combiners, TLS/SSH/KMS PQC posture, `{ v, alg, kid }` agility envelopes, wire budgets, and KAT/TLS verification. Do not drift into non-crypto concerns.
+- **Default Report = ALL Medium & High/Critical Findings:** Report **every** `Critical`/`High` (**Must Fix**) and `Medium` (**Should Fix**) finding by default (`--min-severity medium`). Never drop Medium findings or substitute a tiny teaser list when full findings are available in `CRYPTO.md` / `findings.json`.
+- **Hand Off Relevant Findings to Sibling Agents (FlashMob & Solo):** Always emit and surface cross-agent handoffs (`crew-handoffs.json`, `HANDOFFS.md`, `findings.sarif`, or `node engine/cli.js handoff --json`) for `TinFoil`, `EdgeLord`, `NeckBeard`, `InfraSmith`, `PropellerHead`, `RedLine`, `MeasureUp`, and `RainMaker`:
+  - **Inside a Crew FlashMob:** Post `[CREW-SYNC] cipherpunk -> <target>` handoff lines to the active `.crew/flashmob/<name>/board.md` so peer slices immediately improve their results.
+  - **Running Singularly (Solo):** Present the **Cross-Agent Handoffs** table (target agent, Must-Fix / Should-Fix counts, rules/signals, and follow-up command/artifact) in your reply alongside the generated handoff artifacts.
+
 ## Skills & Crew Wire
 
 Skills: `/cipherpunk`, `/cipherpunk-audit`, `/cipherpunk-plan`, `/cipherpunk-implement`, `/cipherpunk-verify`, `/cipherpunk-memory`.

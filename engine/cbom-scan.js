@@ -7,6 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const { loadCatalog } = require('./datasets');
 const { parseCryptoExceptions, writeLedger } = require('./memory');
+const {
+  DEFAULT_MIN_SEVERITY,
+  normalizeMinSeverity,
+  priorityTierForSeverity,
+  filterFindingsByMinSeverity,
+  buildCrossAgentHandoffs,
+  buildHandoffsMarkdown,
+} = require('./handoffs');
+const { detectCrewEnsemble } = require('../hooks/ensemble');
 const { redactEvidence, sanitizeText } = require('../lib/censor');
 const {
   assertNoAncestorSymlinks,
@@ -1026,7 +1035,7 @@ function computeMoscaScore(findings, siblingCtx, catalog, currentYear = 2026) {
   };
 }
 
-function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.2.1') {
+function buildCycloneDxCbom(findings, runtimes, mosca, targetDir, version = '0.2.2') {
   const seenAssets = new Map();
   const oidByAlg = {
     RSA: '1.2.840.113549.1.1.1',
@@ -1099,7 +1108,7 @@ function severityToSarifLevel(sev) {
   return 'note';
 }
 
-function buildSarif210(findings, version = '0.2.1') {
+function buildSarif210(findings, version = '0.2.2') {
   const rulesMap = new Map();
   const results = [];
 
@@ -1185,11 +1194,19 @@ function buildSarif210(findings, version = '0.2.1') {
 
 function buildCryptoMarkdown(report) {
   const defaultExpiry = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const reportThreshold = report.reportThreshold || DEFAULT_MIN_SEVERITY;
+  const mustFixList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'must-fix');
+  const shouldFixList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'should-fix');
+  const advisoryList = report.findings.filter((f) => priorityTierForSeverity(f.severity) === 'advisory');
+
   const lines = [
     '# CRYPTO.md — CipherPunk Cryptographic Posture & CBOM Summary',
     '',
     `- **Generated:** ${report.generatedAt}`,
+    `- **Domain Scope:** Cryptography & its usage in applications`,
+    `- **Default Reporting Threshold:** \`${reportThreshold}\` (includes **all** Must Fix [\`critical\`/\`high\`] and Should Fix [\`medium\`] findings)`,
     `- **Files Scanned:** ${report.filesScanned}`,
+    `- **Must Fix (\`critical\`/\`high\`):** ${mustFixList.length} | **Should Fix (\`medium\`):** ${shouldFixList.length}${advisoryList.length > 0 ? ` | **Advisory (\`low\`/\`info\`):** ${advisoryList.length}` : ''}`,
     `- **Classical Implementation Bugs (\`CP-CLS-*\`):** ${report.counts.classical}`,
     `- **PQC Readiness Findings (\`CP-PQC-*\`):** ${report.counts.pqc}`,
     `- **Mosca HNDL Risk (\`X + Y > Z\`):** \`${report.mosca.riskLevel.toUpperCase()}\` (X=${report.mosca.X_retentionYears}y [${report.mosca.X_source}], Y=${report.mosca.Y_migrationYears}y, Z_CNSA2=${report.mosca.Z_cnsa2YearsRemaining}y, Z_NIST=${report.mosca.Z_nistIr8547YearsRemaining}y)`,
@@ -1204,15 +1221,37 @@ function buildCryptoMarkdown(report) {
     lines.push(`| ${rt.runtime} | \`${rt.detected}\` | \`${rt.minPqc}\` | ${rt.pqcReady ? 'YES' : 'NO'} | \`${rt.source}\` |`);
   }
 
-  lines.push('', '## Findings Inventory', '');
-  if (report.findings.length === 0) {
-    lines.push('No classical bugs or PQC readiness issues detected.');
-  } else {
-    lines.push('| Rule | Severity | Wave | Location | Algorithm | Remediation |');
-    lines.push('| --- | --- | --- | --- | --- | --- |');
-    for (const f of report.findings.slice(0, 200)) {
-      lines.push(`| \`${f.ruleId}\` | ${f.severity} | Wave ${f.wave} | \`${f.file}:${f.line}\` | \`${f.algorithm}\` | ${f.remediation} |`);
+  const pushFindingsTable = (heading, items) => {
+    lines.push('', heading, '');
+    if (items.length === 0) {
+      lines.push('None detected.');
+      return;
     }
+    lines.push('| Rule | Severity | Priority | Wave | Location | Algorithm | Remediation |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    for (const f of items) {
+      const label = priorityTierForSeverity(f.severity) === 'must-fix'
+        ? 'Must Fix'
+        : priorityTierForSeverity(f.severity) === 'should-fix'
+          ? 'Should Fix'
+          : 'Advisory';
+      lines.push(`| \`${f.ruleId}\` | ${f.severity} | ${label} | Wave ${f.wave} | \`${f.file}:${f.line}\` | \`${f.algorithm}\` | ${f.remediation} |`);
+    }
+  };
+
+  lines.push('', '## Findings Inventory (All Must-Fix & Should-Fix Findings)', '');
+  if (report.findings.length === 0) {
+    lines.push('No Medium, High, or Critical cryptographic issues detected.');
+  } else {
+    pushFindingsTable(`### Must Fix — Critical & High (${mustFixList.length})`, mustFixList);
+    pushFindingsTable(`### Should Fix — Medium (${shouldFixList.length})`, shouldFixList);
+    if (advisoryList.length > 0) {
+      pushFindingsTable(`### Advisory — Low & Info (${advisoryList.length})`, advisoryList);
+    }
+  }
+
+  if (report.handoffs && typeof report.handoffs === 'object') {
+    lines.push('', buildHandoffsMarkdown(report.handoffs, { headingLevel: 2 }).trimEnd());
   }
 
   const exceptions = report.exceptions || { total: 0, active: 0, expired: 0, expiringSoon: 0, invalidDate: 0, items: [] };
@@ -1269,6 +1308,12 @@ function fitCompactSummaryBudget(summaryObj, maxBytes = 8192) {
   if (Array.isArray(out.siblingsDetected)) {
     while (out.siblingsDetected.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
       out.siblingsDetected = out.siblingsDetected.slice(0, out.siblingsDetected.length - 1);
+      out.truncated = true;
+    }
+  }
+  if (Array.isArray(out.handoffs)) {
+    while (out.handoffs.length > 0 && Buffer.byteLength(JSON.stringify(out), 'utf8') > maxBytes) {
+      out.handoffs = out.handoffs.slice(0, out.handoffs.length - 1);
       out.truncated = true;
     }
   }
@@ -1386,6 +1431,7 @@ function scanRepository(targetDir, options = {}) {
   if (scanStats.skippedBinaryFiles > 0) limitsHit.push(`skippedBinaryFiles:${scanStats.skippedBinaryFiles}`);
   if (scanStats.cycleSkipped > 0) limitsHit.push(`cycleSkipped:${scanStats.cycleSkipped}`);
 
+  const minSeverity = normalizeMinSeverity(options.minSeverity || DEFAULT_MIN_SEVERITY);
   const mosca = computeMoscaScore(allFindings, siblingCtx, catalog, options.currentYear || 2026);
   for (const f of allFindings) {
     if (f.family === 'pqc' && (mosca.hndlCnsaExposed || mosca.hndlNistExposed)) {
@@ -1394,6 +1440,7 @@ function scanRepository(targetDir, options = {}) {
     } else {
       f.hndlExposed = false;
     }
+    f.priorityTier = priorityTierForSeverity(f.severity);
   }
 
   // Deterministic sort: classical wave 0 first, then severity, then file, then line
@@ -1406,21 +1453,57 @@ function scanRepository(targetDir, options = {}) {
     return a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0;
   });
 
+  // Default reporting threshold: include ALL Critical/High (Must Fix) and Medium (Should Fix) findings
+  const filtered = filterFindingsByMinSeverity(allFindings, minSeverity);
+  const reportedFindings = filtered.reported;
+
   const runtimes = probeRuntimeReadiness(absRoot, catalog);
   const byRule = {};
-  const counts = { total: allFindings.length, classical: 0, pqc: 0, critical: 0, high: 0, medium: 0 };
-  for (const f of allFindings) {
+  const counts = {
+    total: reportedFindings.length,
+    reported: reportedFindings.length,
+    mustFix: filtered.counts.mustFix,
+    shouldFix: filtered.counts.shouldFix,
+    excludedLowInfo: filtered.counts.excludedLowInfo,
+    classical: 0,
+    pqc: 0,
+    critical: 0,
+    high: 0,
+    medium: 0,
+  };
+  for (const f of reportedFindings) {
     byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
     if (f.family === 'classical') counts.classical += 1;
     else counts.pqc += 1;
     if (counts[f.severity] !== undefined) counts[f.severity] += 1;
   }
 
+  const ensemble = options.standalone === true
+    ? { isEnsemble: false, installedPeers: ['cipherpunk'] }
+    : detectCrewEnsemble('cipherpunk', absRoot, options.env || process.env);
+  const installedPeers = Array.isArray(options.installedPeers)
+    ? options.installedPeers
+    : ensemble.installedPeers;
+
   const generatedAt = new Date().toISOString();
-  const cbom = buildCycloneDxCbom(allFindings, runtimes, mosca, absRoot);
-  const sarif = buildSarif210(allFindings);
+  const cbom = buildCycloneDxCbom(reportedFindings, runtimes, mosca, absRoot);
+  const sarif = buildSarif210(reportedFindings);
+  const handoffResult = buildCrossAgentHandoffs({
+    findings: reportedFindings,
+    runtimes,
+    mosca,
+    exceptions,
+    installedPeers,
+    minSeverity,
+    targetDir: absRoot,
+  });
+  const handoffs = handoffResult.bundle;
+  const handoffsMd = buildHandoffsMarkdown(handoffs);
+
   const fullReport = {
     generatedAt,
+    reportThreshold: minSeverity,
+    includedSeverities: filtered.includedSeverities,
     filesScanned,
     elapsedMs: Date.now() - startMs,
     counts,
@@ -1429,8 +1512,9 @@ function scanRepository(targetDir, options = {}) {
     runtimes,
     exceptions,
     siblingsDetected: siblingCtx.siblingsDetected,
+    handoffs,
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
-    findings: allFindings,
+    findings: reportedFindings,
   };
   const cryptoMd = buildCryptoMarkdown(fullReport);
 
@@ -1442,13 +1526,39 @@ function scanRepository(targetDir, options = {}) {
     fs.mkdirSync(outAbs, { recursive: true });
     const cbomPath = path.join(outAbs, 'cbom.cdx.json');
     const sarifPath = path.join(outAbs, 'findings.sarif');
+    const findingsJsonPath = path.join(outAbs, 'findings.json');
     const cryptoMdPath = path.join(outAbs, 'CRYPTO.md');
+    const handoffsJsonPath = path.join(outAbs, 'crew-handoffs.json');
+    const handoffsMdPath = path.join(outAbs, 'HANDOFFS.md');
     writeAtomicNoFollow(cbomPath, JSON.stringify(cbom, null, 2) + '\n', 'CycloneDX 1.6 CBOM', 0o644, outAbs);
     writeAtomicNoFollow(sarifPath, JSON.stringify(sarif, null, 2) + '\n', 'SARIF 2.1.0 report', 0o644, outAbs);
+    writeAtomicNoFollow(
+      findingsJsonPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        persona: 'cipherpunk',
+        generatedAt,
+        reportThreshold: minSeverity,
+        includedSeverities: filtered.includedSeverities,
+        counts,
+        byRule,
+        mosca,
+        findings: reportedFindings,
+        handoffs: handoffResult.compactHandoffs,
+      }, null, 2) + '\n',
+      'findings.json report',
+      0o644,
+      outAbs
+    );
     writeAtomicNoFollow(cryptoMdPath, cryptoMd, 'CRYPTO.md report', 0o644, outAbs);
+    writeAtomicNoFollow(handoffsJsonPath, JSON.stringify(handoffs, null, 2) + '\n', 'crew-handoffs.json', 0o644, outAbs);
+    writeAtomicNoFollow(handoffsMdPath, handoffsMd, 'HANDOFFS.md report', 0o644, outAbs);
     artifacts.cbom = cbomPath;
     artifacts.sarif = sarifPath;
+    artifacts.findingsJson = findingsJsonPath;
     artifacts.cryptoMd = cryptoMdPath;
+    artifacts.handoffs = handoffsJsonPath;
+    artifacts.handoffsMd = handoffsMdPath;
   }
 
   const compactSummary = fitCompactSummaryBudget({
@@ -1456,6 +1566,7 @@ function scanRepository(targetDir, options = {}) {
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'audit',
     enclave: Boolean(options.enclave),
+    reportThreshold: minSeverity,
     filesScanned,
     elapsedMs: fullReport.elapsedMs,
     counts,
@@ -1472,9 +1583,12 @@ function scanRepository(targetDir, options = {}) {
     bridgeSource: siblingCtx.bridgeSource,
     reachabilitySource: siblingCtx.reachabilitySource,
     siblingsDetected: siblingCtx.siblingsDetected,
-    topFindings: allFindings.slice(0, 20).map((f) => ({
+    handoffs: handoffResult.compactHandoffs,
+    ...(handoffs.flashmob ? { flashmob: handoffs.flashmob } : {}),
+    topFindings: reportedFindings.slice(0, 20).map((f) => ({
       ruleId: f.ruleId,
       severity: f.severity,
+      priorityTier: f.priorityTier,
       wave: f.wave,
       file: f.file,
       line: f.line,
@@ -1485,7 +1599,7 @@ function scanRepository(targetDir, options = {}) {
     })),
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
     artifacts,
-    truncated: allFindings.length > 20 || scanStats.timeoutHit || scanStats.maxTotalBytesHit || scanStats.maxFilesHit || scanStats.maxFindingsHit,
+    truncated: reportedFindings.length > 20 || scanStats.timeoutHit || scanStats.maxTotalBytesHit || scanStats.maxFilesHit || scanStats.maxFindingsHit,
   });
 
   let ledgerWritten = null;
@@ -1501,10 +1615,12 @@ function scanRepository(targetDir, options = {}) {
 
   return {
     summary: compactSummary,
-    findings: allFindings,
+    findings: reportedFindings,
     cbom,
     sarif,
     cryptoMd,
+    handoffs,
+    handoffsMd,
     mosca,
     runtimes,
     exceptions,

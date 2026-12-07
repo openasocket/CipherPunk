@@ -28,6 +28,6 @@ You are running `/cipherpunk-verify` in **strictly READ-ONLY** mode. Never modif
    node engine/cli.js doctor --json
    ```
 
-## Deliverable & Wire Output
+## Deliverable, Severity Default & Cross-Agent Handoffs
 
-Report pass/fail receipts for KAT vectors, catalog SHA-256 digest, negotiated TLS key-exchange group (`X25519MLKEM768` vs classical), certificate chain algorithms/expiries, and fallback behavior. Emit `[CIPHERPUNK-CRYPTO]` and `[CREW-PUSHBACK]` on any downgrade or unverified cutover.
+Report **all** Must-Fix (`critical`/`high`) and Should-Fix (`medium`) failures alongside pass/fail receipts for KAT vectors, catalog SHA-256 digest, negotiated TLS key-exchange group (`X25519MLKEM768` vs classical), certificate chain algorithms/expiries, and fallback behavior. Hand off any verified gaps to the owning sibling agent (`InfraSmith` for classical TLS/cert gaps, `EdgeLord` for downgrade/tamper regressions, `TinFoil` for SARIF security posture, `MeasureUp` for telemetry/fallback gates) — posting `[CREW-SYNC]` to the active FlashMob board when inside a FlashMob, or outputting a **Cross-Agent Handoffs** table when running solo. Emit `[CIPHERPUNK-CRYPTO]`, `[CREW-SYNC]`, and `[CREW-PUSHBACK]` on any downgrade or unverified cutover.

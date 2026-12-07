@@ -7,6 +7,12 @@ const fs = require('fs');
 const path = require('path');
 const { scanRepository } = require('./cbom-scan');
 const { simulateWireBudget } = require('./wire-budget');
+const {
+  DEFAULT_MIN_SEVERITY,
+  normalizeMinSeverity,
+  buildCrossAgentHandoffs,
+  buildHandoffsMarkdown,
+} = require('./handoffs');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
 const {
   assertNoAncestorSymlinks,
@@ -163,15 +169,33 @@ function buildFlashmobRequest(options = {}) {
   const host = VALID_FLASHMOB_HOSTS.has(options.host) ? options.host : 'antigravity';
   const name = sanitizeSlug(options.flashmobName || 'cipherpunk-pqc-migration', 'cipherpunk-pqc-migration');
   const useOfficialCryptoLane = options.officialCryptoLane !== false;
+  const handoffIndex = new Map();
+  if (options.handoffs && Array.isArray(options.handoffs.targets)) {
+    for (const t of options.handoffs.targets) {
+      handoffIndex.set(t.target, t);
+    }
+  }
+  const suffixFor = (id) => {
+    const h = handoffIndex.get(id);
+    if (!h) return '';
+    return ` Handoff: ${h.mustFix} Must-Fix, ${h.shouldFix} Should-Fix (${h.rules.slice(0, 6).join(', ')}).`;
+  };
+  const extraPeers = ['tinfoil', 'redline', 'rainmaker']
+    .map((id) => handoffIndex.get(id))
+    .filter(Boolean)
+    .map((h) => `${h.target}(${h.mustFix}M/${h.shouldFix}S)`);
+  const extraNote = extraPeers.length > 0
+    ? ` Publish crew-handoffs.json & findings.sarif for ${extraPeers.join(', ')}.`
+    : '';
 
   const cryptoSlice = useOfficialCryptoLane
     ? {
         id: 'cipherpunk',
         lane: 'crypto',
-        summary: 'Implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.',
+        summary: `Implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.${extraNote}`,
         owns: ['src/crypto'],
         writes: true,
-        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings.',
+        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings and handoffs published.',
       }
     : {
         id: 'cipherpunk',
@@ -181,10 +205,10 @@ function buildFlashmobRequest(options = {}) {
           basis: 'neckbeard',
           role: 'implement',
         },
-        summary: 'Crypto lane: implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.',
+        summary: `Crypto lane: implement crypto-agility boundary, {v,alg,kid} envelopes, hybrid KEM/DSA wrappers, and KAT checks.${extraNote}`,
         owns: ['src/crypto'],
         writes: true,
-        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings.',
+        doneWhen: 'Crypto boundary passes KAT, tamper, downgrade, and dual-read tests with zero CP-CLS findings and handoffs published.',
       };
 
   return {
@@ -195,7 +219,7 @@ function buildFlashmobRequest(options = {}) {
       {
         id: 'propellerhead',
         lane: 'decompose',
-        summary: 'Author 4-wave PQC migration ADR, envelope schema contract, and DB column widening plan.',
+        summary: `Author 4-wave PQC migration ADR, envelope schema contract, and DB column widening plan.${suffixFor('propellerhead')}`,
         owns: ['docs/crypto-migration'],
         writes: true,
         doneWhen: 'Migration ADR and schema version contract are documented with rollback criteria.',
@@ -203,7 +227,7 @@ function buildFlashmobRequest(options = {}) {
       {
         id: 'neckbeard',
         lane: 'implement',
-        summary: 'Adopt crypto-agility boundary across application services and wire idempotent background re-encryption.',
+        summary: `Adopt crypto-agility boundary across application services and wire idempotent background re-encryption.${suffixFor('neckbeard')}`,
         owns: ['src/services'],
         writes: true,
         doneWhen: 'All application callers use the versioned crypto boundary and dual-read tests pass.',
@@ -211,7 +235,7 @@ function buildFlashmobRequest(options = {}) {
       {
         id: 'infrasmith',
         lane: 'infra',
-        summary: 'Enable X25519MLKEM768 hybrid TLS at ingress, upgrade container runtimes, and provision KMS key routing.',
+        summary: `Enable X25519MLKEM768 hybrid TLS at ingress, upgrade container runtimes, and provision KMS key routing.${suffixFor('infrasmith')}`,
         owns: ['infra/tls'],
         writes: true,
         doneWhen: 'Ingress negotiates X25519MLKEM768 and container images meet PQC runtime matrix.',
@@ -219,7 +243,7 @@ function buildFlashmobRequest(options = {}) {
       {
         id: 'edgelord',
         lane: 'audit',
-        summary: 'Adversarially verify classical bug fixes, downgrade rejection, and hybrid combiner transcript binding.',
+        summary: `Adversarially verify classical bug fixes, downgrade rejection, and hybrid combiner transcript binding.${suffixFor('edgelord')}`,
         owns: ['src/crypto', 'src/services', 'infra/tls'],
         writes: false,
         doneWhen: 'Zero bypasses remain on downgrade, tamper, or un-versioned ciphertext paths.',
@@ -227,7 +251,7 @@ function buildFlashmobRequest(options = {}) {
       {
         id: 'measureup',
         lane: 'metrics',
-        summary: 'Instrument v1/v2 envelope read/write telemetry and handshake latency SLOs gating Wave 4 fallback removal.',
+        summary: `Instrument v1/v2 envelope read/write telemetry and handshake latency SLOs gating Wave 4 fallback removal.${suffixFor('measureup')}`,
         owns: ['telemetry/crypto'],
         writes: true,
         doneWhen: 'Envelope version counters and Wave 4 zero-v1-read alert gates are wired and verified.',
@@ -243,10 +267,15 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     : 30000;
   const deadlineMs = startMs + totalBudgetMs;
 
+  const minSeverity = normalizeMinSeverity(options.minSeverity || DEFAULT_MIN_SEVERITY);
   const auditBudgetMs = Math.max(1, Math.min(totalBudgetMs, Math.floor(totalBudgetMs * 0.75) || totalBudgetMs));
   const auditResult = options.auditResult || scanRepository(targetDir, {
     enclave: options.enclave,
     retentionYears: options.retentionYears,
+    minSeverity,
+    standalone: options.standalone,
+    installedPeers: options.installedPeers,
+    env: options.env,
     maxDurationMs: auditBudgetMs,
     ...(options.maxFiles ? { maxFiles: options.maxFiles } : {}),
     ...(options.maxDepth ? { maxDepth: options.maxDepth } : {}),
@@ -258,6 +287,9 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     Date.now() < deadlineMs ? targetDir : null,
     {
       enclave: options.enclave,
+      standalone: options.standalone,
+      installedPeers: options.installedPeers,
+      env: options.env,
       maxDurationMs: remainingMs,
       ...(options.maxFiles ? { maxFiles: options.maxFiles } : {}),
       ...(options.maxDepth ? { maxDepth: options.maxDepth } : {}),
@@ -272,8 +304,21 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     : ensemble.installedPeers;
   const standalone = options.standalone === true || installedPeers.length <= 1;
 
+  const handoffResult = buildCrossAgentHandoffs({
+    findings: auditResult.findings || [],
+    wireBudget,
+    runtimes: auditResult.runtimes || [],
+    mosca: auditResult.mosca,
+    exceptions: auditResult.exceptions,
+    installedPeers,
+    minSeverity,
+    targetDir: path.resolve(targetDir || '.'),
+  });
+  const handoffs = handoffResult.bundle;
+  const handoffsMd = buildHandoffsMarkdown(handoffs);
+
   const waves = buildMigrationWaves(auditResult, wireBudget, { standalone, installedPeers });
-  const flashmob = options.emitFlashmob ? buildFlashmobRequest(options) : null;
+  const flashmob = options.emitFlashmob ? buildFlashmobRequest({ ...options, handoffs }) : null;
   const limitsHit = [
     ...(Array.isArray(auditResult.summary && auditResult.summary.limitsHit) ? auditResult.summary.limitsHit.map((s) => `audit:${s}`) : []),
     ...(Array.isArray(wireBudget.limitsHit) ? wireBudget.limitsHit.map((s) => `wire:${s}`) : []),
@@ -287,14 +332,28 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     assertNotSymlinkIfExists(outAbs, 'output directory');
     fs.mkdirSync(outAbs, { recursive: true });
     const planPath = path.join(outAbs, 'migration-plan.json');
+    const handoffsJsonPath = path.join(outAbs, 'crew-handoffs.json');
+    const handoffsMdPath = path.join(outAbs, 'HANDOFFS.md');
     writeAtomicNoFollow(
       planPath,
-      JSON.stringify({ executionMode: standalone ? 'standalone' : 'ensemble', installedPeers, waves, mosca: auditResult.mosca, wireBudget: wireBudget.summary }, null, 2) + '\n',
+      JSON.stringify({
+        executionMode: standalone ? 'standalone' : 'ensemble',
+        reportThreshold: minSeverity,
+        installedPeers,
+        waves,
+        mosca: auditResult.mosca,
+        wireBudget: wireBudget.summary,
+        handoffs: handoffResult.compactHandoffs,
+      }, null, 2) + '\n',
       'migration plan',
       0o644,
       outAbs
     );
+    writeAtomicNoFollow(handoffsJsonPath, JSON.stringify(handoffs, null, 2) + '\n', 'crew-handoffs.json', 0o644, outAbs);
+    writeAtomicNoFollow(handoffsMdPath, handoffsMd, 'HANDOFFS.md', 0o644, outAbs);
     artifacts.migrationPlan = planPath;
+    artifacts.handoffs = handoffsJsonPath;
+    artifacts.handoffsMd = handoffsMdPath;
 
     if (flashmob) {
       const fmPath = path.join(outAbs, 'plan.json');
@@ -307,11 +366,14 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'plan',
+    reportThreshold: minSeverity,
     executionMode: standalone ? 'standalone' : 'ensemble',
     installedPeers,
     enclave: Boolean(options.enclave),
     mosca: auditResult.mosca,
     counts: auditResult.summary.counts,
+    handoffs: handoffResult.compactHandoffs,
+    ...(handoffs.flashmob ? { activeFlashmob: handoffs.flashmob } : {}),
     waves,
     ...(flashmob ? { flashmob } : {}),
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
@@ -326,6 +388,15 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
       lanes: flashmob.slices.map((s) => s.lane || (s.persona && s.persona.id) || s.id),
       sliceCount: flashmob.slices.length,
     };
+    result.truncated = true;
+  }
+  if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && Array.isArray(result.handoffs)) {
+    result.handoffs = result.handoffs.map(({ target, installed, mustFix, shouldFix }) => ({
+      target,
+      installed,
+      mustFix,
+      shouldFix,
+    }));
     result.truncated = true;
   }
 

@@ -13,7 +13,20 @@ const { probeTlsEndpoint, createScopeAttestation } = require('./tls-cert-probe')
 const { runKatHarness } = require('./kat-harness');
 const { inspectDatasets, loadCatalog, isEnclaveMode } = require('./datasets');
 const { parseCryptoExceptions, readLedger, writeLedger, diffLedgers, manageEnclaveMemory } = require('./memory');
+const {
+  DEFAULT_MIN_SEVERITY,
+  normalizeMinSeverity,
+  normalizeHandoffTarget,
+  buildCrossAgentHandoffs,
+  buildHandoffsMarkdown,
+  fitHandoffBriefBudget,
+} = require('./handoffs');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 
 const MAX_STDOUT_JSON_BYTES = 8192;
 
@@ -24,9 +37,10 @@ function formatHelp() {
     'Usage: node engine/cli.js <command> [target] [options]',
     '',
     'Commands:',
-    '  audit [dir]       Scan classical bugs (CP-CLS-*) & PQC readiness (CP-PQC-*), emit CBOM/SARIF/CRYPTO.md',
+    '  audit [dir]       Scan classical bugs (CP-CLS-*) & PQC readiness (CP-PQC-*), emit CBOM/SARIF/CRYPTO.md & handoffs',
     '  wire-budget [dir] Simulate PQC wire-size impact on cookies, headers, JWTs, DB columns, and MTU',
-    '  plan [dir]        Generate 4-wave zero-downtime migration plan (standalone or Crew Ensemble; optional --emit-flashmob)',
+    '  plan [dir]        Generate 4-wave zero-downtime migration plan & cross-agent handoffs (optional --emit-flashmob)',
+    '  handoff [dir]     Emit <= 8 KiB censored cross-agent handoff brief for sibling Crew personas (--target <persona|all>)',
     '  probe             Attested TLS PQC group & certificate probe (--host, --port, --attestation)',
     '  attest            Create a SHA-256 signed remote TLS probe scope attestation (--human-confirmed)',
     '  kat               Run air-gapped NIST PQC catalog integrity & KAT/property verification harness',
@@ -39,8 +53,10 @@ function formatHelp() {
     '  --enclave               Air-gapped mode (hard-blocks outbound network probes)',
     '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
     '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
-    '  --retention-years <n>   (audit / plan) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
-    '  --timeout-ms <ms>       (audit / wire-budget / plan) Wall-clock scan time budget in milliseconds',
+    '  --retention-years <n>   (audit / plan / handoff) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
+    '  --min-severity <level>  (audit / plan / handoff) Minimum severity to report: critical|high|medium|low|all (default: medium = all Must-Fix + Should-Fix)',
+    '  --target <persona|all>  (handoff) Target sibling persona: all|tinfoil|edgelord|neckbeard|infrasmith|propellerhead|redline|measureup|rainmaker',
+    '  --timeout-ms <ms>       (audit / wire-budget / plan / handoff) Wall-clock scan time budget in milliseconds',
     '  --standalone            (plan) Force solo CipherPunk ownership across all 4 waves',
     '  --emit-flashmob         (plan) Emit optional CrewFlashMob-compatible plan.json payload',
     '  --host <host>           (probe / attest / plan --emit-flashmob) Target host or CrewFlashMob harness',
@@ -78,6 +94,8 @@ function parseArgs(argv) {
     approvedBy: null,
     ttlDays: null,
     retentionYears: null,
+    minSeverity: DEFAULT_MIN_SEVERITY,
+    handoffTarget: 'all',
     timeoutMs: null,
     catalogPath: null,
     algorithms: null,
@@ -112,6 +130,10 @@ function parseArgs(argv) {
       out.ttlDays = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) {
       out.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
+    } else if (tok === '--min-severity' || tok.startsWith('--min-severity=')) {
+      out.minSeverity = normalizeMinSeverity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
+    } else if (tok === '--target' || tok.startsWith('--target=')) {
+      out.handoffTarget = normalizeHandoffTarget(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) {
       out.timeoutMs = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i]);
     } else if (tok === '--catalog' || tok.startsWith('--catalog=')) {
@@ -316,7 +338,10 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       outDir: opts.outDir,
       enclave,
       retentionYears: opts.retentionYears,
+      minSeverity: opts.minSeverity,
+      standalone: opts.standalone,
       writeStore: opts.writeStore,
+      env,
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
     });
     payload = res.summary;
@@ -324,6 +349,8 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     payload = simulateWireBudget(opts.target, {
       algorithms: opts.algorithms,
       enclave,
+      standalone: opts.standalone,
+      env,
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
     });
   } else if (opts.command === 'plan') {
@@ -331,12 +358,68 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       outDir: opts.outDir,
       enclave,
       retentionYears: opts.retentionYears,
+      minSeverity: opts.minSeverity,
       standalone: opts.standalone,
       emitFlashmob: opts.emitFlashmob,
       host: opts.host || 'antigravity',
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
       env,
     });
+  } else if (opts.command === 'handoff') {
+    const absTarget = path.resolve(opts.target || '.');
+    const budgetMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 30000;
+    const auditBudgetMs = Math.max(1, Math.floor(budgetMs * 0.75) || budgetMs);
+    const t0 = Date.now();
+    const scanRes = scanRepository(absTarget, {
+      enclave,
+      retentionYears: opts.retentionYears,
+      minSeverity: opts.minSeverity,
+      standalone: opts.standalone,
+      env,
+      maxDurationMs: auditBudgetMs,
+    });
+    const remMs = Math.max(1, t0 + budgetMs - Date.now());
+    const wireRes = simulateWireBudget(absTarget, {
+      enclave,
+      standalone: opts.standalone,
+      env,
+      maxDurationMs: remMs,
+    });
+    const ensemble = opts.standalone === true
+      ? { isEnsemble: false, installedPeers: ['cipherpunk'] }
+      : detectCrewEnsemble('cipherpunk', absTarget, env);
+    const { bundle } = buildCrossAgentHandoffs({
+      findings: scanRes.findings,
+      wireBudget: wireRes,
+      runtimes: scanRes.runtimes,
+      mosca: scanRes.mosca,
+      exceptions: scanRes.exceptions,
+      installedPeers: ensemble.installedPeers,
+      target: opts.handoffTarget,
+      minSeverity: opts.minSeverity,
+      targetDir: absTarget,
+    });
+    const artifacts = {};
+    if (opts.outDir) {
+      const outAbs = path.resolve(opts.outDir);
+      assertNoAncestorSymlinks(outAbs, 'output directory');
+      assertNotSymlinkIfExists(outAbs, 'output directory');
+      fs.mkdirSync(outAbs, { recursive: true });
+      const jsonPath = path.join(outAbs, 'crew-handoffs.json');
+      const mdPath = path.join(outAbs, 'HANDOFFS.md');
+      writeAtomicNoFollow(jsonPath, JSON.stringify(bundle, null, 2) + '\n', 'crew-handoffs.json', 0o644, outAbs);
+      writeAtomicNoFollow(mdPath, buildHandoffsMarkdown(bundle), 'HANDOFFS.md', 0o644, outAbs);
+      const relJson = path.relative(absTarget, jsonPath).split(path.sep).join('/');
+      const relMd = path.relative(absTarget, mdPath).split(path.sep).join('/');
+      artifacts.handoffs = relJson && !relJson.startsWith('..') && !path.isAbsolute(relJson) ? relJson : 'crew-handoffs.json';
+      artifacts.handoffsMd = relMd && !relMd.startsWith('..') && !path.isAbsolute(relMd) ? relMd : 'HANDOFFS.md';
+    }
+    payload = fitHandoffBriefBudget({
+      ...bundle,
+      mode: 'handoff',
+      enclave,
+      ...(Object.keys(artifacts).length > 0 ? { artifacts } : {}),
+    }, MAX_STDOUT_JSON_BYTES);
   } else if (opts.command === 'probe') {
     payload = await probeTlsEndpoint({
       host: opts.host || '127.0.0.1',

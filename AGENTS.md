@@ -13,6 +13,22 @@
   2. **Hybrid & Verified** — Standardized FIPS 203/204/205 & IETF hybrid schemes (`X25519MLKEM768`, X-Wing, HPKE, ML-DSA dual-sign) verified via KAT, tamper, downgrade, and constant-time checks.
   3. **Cutover-Proven** — Zero-downtime 4-wave rollout (Wave 0 -> Wave 1 -> Wave 2 -> Wave 3 -> Wave 4) with telemetry-gated classical fallback removal (built-in app/OTel/Prometheus counters standalone, or MeasureUp when installed).
 
+## Scope, Default Reporting & Cross-Agent Handoffs
+
+- **Strict Domain Focus:** Stay strictly focused on **cryptography and its usage in applications** (primitives, modes/nonces, CSPRNG, constant-time comparisons, password KDFs, JWT/signing verification, hybrid combiners, TLS/SSH/KMS PQC posture, `{ v, alg, kid }` envelopes, wire-budget sizing, and KAT/TLS verification). Never drift into non-crypto refactoring, general security, infra provisioning, or schema redesign — hand those downstream impacts to the owning sibling agent.
+- **Default Reporting Threshold (`--min-severity medium`):** Always include **ALL** `Critical`/`High` (**Must Fix**) and `Medium` (**Should Fix**) findings by default in `CRYPTO.md`, `findings.json`, `findings.sarif`, `cbom.cdx.json`, `crew-handoffs.json`, `HANDOFFS.md`, and specialist replies (zero silent dropping of Medium findings).
+- **Mandatory Cross-Agent Handoffs (FlashMob & Solo):** Always emit relevant findings to sibling Crew personas so they improve their own results:
+  - `TinFoil` (all Must-Fix + Should-Fix findings via `findings.sarif` for attack-graph & STRIDE)
+  - `EdgeLord` (nonce reuse, predictable tokens, timing oracles, JWT confusion, unsafe combiners, downgrade surfaces, cookie overflows)
+  - `NeckBeard` (application call sites & DB/cookie boundary impacts)
+  - `InfraSmith` (`CP-PQC-004`/`005` TLS/SSH/KMS, non-PQC runtimes, proxy header & MTU budgets)
+  - `PropellerHead` (`{ v, alg, kid }` envelope ADR & overflowing DB `VARCHAR` columns)
+  - `RedLine` (MTU/cookie/header payload overhead & missing Mosca retention TTLs)
+  - `MeasureUp` (`v1`/`v2` cutover & TLS hybrid handshake counters)
+  - `RainMaker` (expired/undated `CRYPTO.md` exceptions, Mosca HNDL deadlines, Wave 0 blockers)
+  - **In a Crew FlashMob:** Post `[CREW-SYNC]` handoff lines onto the active `.crew/flashmob/<name>/board.md` referencing `crew-handoffs.json` / `HANDOFFS.md` / `findings.sarif`.
+  - **Running Singularly (Solo):** Emit `crew-handoffs.json` + `HANDOFFS.md` + `CRYPTO.md` handoff section and include the **Cross-Agent Handoffs** table in the final response.
+
 ## Standalone-First Posture (Zero External Dependencies)
 
 - CipherPunk operates **100% standalone** with **Node.js >= 18 stdlib only** — zero external npm packages, zero external CLI binaries, and zero sibling Crew agents required.
@@ -27,9 +43,10 @@
 ## Deterministic Engine (`engine/cli.js`)
 
 Zero external npm dependencies (Node >= 18 stdlib only), `<= 8 KiB` compact JSON stdout:
-- `node engine/cli.js audit [dir] [--out <dir>] [--write-store] [--retention-years <n>] [--json] [--enclave]`
-- `node engine/cli.js wire-budget [dir] [--json]`
-- `node engine/cli.js plan [dir] [--standalone] [--emit-flashmob] [--host <harness>] [--out <dir>] [--json]`
+- `node engine/cli.js audit [dir] [--out <dir>] [--min-severity medium|high|critical|low|all] [--write-store] [--retention-years <n>] [--timeout-ms <ms>] [--json] [--enclave]`
+- `node engine/cli.js wire-budget [dir] [--timeout-ms <ms>] [--json]`
+- `node engine/cli.js plan [dir] [--min-severity medium|high|critical|low|all] [--standalone] [--emit-flashmob] [--host <harness>] [--out <dir>] [--timeout-ms <ms>] [--json]`
+- `node engine/cli.js handoff [dir] [--target all|tinfoil|edgelord|neckbeard|infrasmith|propellerhead|redline|measureup|rainmaker] [--min-severity medium|high|critical|low|all] [--out <dir>] [--standalone] [--enclave] [--json]`
 - `node engine/cli.js probe --host <host> --port <port> [--attestation <file>] [--enclave] [--json]`
 - `node engine/cli.js attest --host <host> --approved-by <name> --human-confirmed [--ttl-days <1..7>] [--out <file>] [--json]`
 - `node engine/cli.js kat [--json]`

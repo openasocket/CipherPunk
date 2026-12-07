@@ -5,6 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const { loadCatalog } = require('./datasets');
+const { buildCrossAgentHandoffs } = require('./handoffs');
+const { detectCrewEnsemble } = require('../hooks/ensemble');
 const {
   assertNoAncestorSymlinks,
   assertNotSymlinkIfExists,
@@ -450,6 +452,8 @@ function simulateWireBudget(targetDir = null, options = {}) {
         file: col.file || 'inline',
         line: col.line || 0,
         column: col.column,
+        severity: 'high',
+        priorityTier: 'must-fix',
         declaredChars: Number(col.declaredChars),
         requiredChars: needed,
         referenceAlgorithm: refAlg.algorithm,
@@ -477,6 +481,28 @@ function simulateWireBudget(targetDir = null, options = {}) {
   if (wireStats.skippedBinaryFiles > 0) limitsHit.push(`skippedBinaryFiles:${wireStats.skippedBinaryFiles}`);
   if (wireStats.cycleSkipped > 0) limitsHit.push(`cycleSkipped:${wireStats.cycleSkipped}`);
 
+  const wireSummary = {
+    overflows,
+    minVarcharBase64: minRequiredVarchar,
+    maxVarcharBase64: maxRequiredVarchar,
+    jwtGuidance: overflows.cookie.length > 0
+      ? 'ML-DSA/SLH-DSA JWTs exceed 4 KiB browser cookie limits; use opaque session handles or HMAC-SHA-256 cookies for browsers.'
+      : 'Selected algorithms fit within 4 KiB browser cookie budget.',
+  };
+
+  const ensemble = options.standalone === true
+    ? { isEnsemble: false, installedPeers: ['cipherpunk'] }
+    : detectCrewEnsemble('cipherpunk', targetDir ? path.resolve(targetDir) : process.cwd(), options.env || process.env);
+  const installedPeers = Array.isArray(options.installedPeers)
+    ? options.installedPeers
+    : ensemble.installedPeers;
+  const handoffResult = buildCrossAgentHandoffs({
+    findings: [],
+    wireBudget: { columnOverflows, summary: wireSummary },
+    installedPeers,
+    targetDir: targetDir ? path.resolve(targetDir) : null,
+  });
+
   return fitWireBudgetOutput({
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
@@ -485,16 +511,10 @@ function simulateWireBudget(targetDir = null, options = {}) {
     algorithms: evaluations,
     columnsChecked: allColumns.length,
     columnOverflows,
+    handoffs: handoffResult.compactHandoffs,
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
     ...(wireStats.timeoutHit || wireStats.maxTotalBytesHit || wireStats.maxFilesHit || wireStats.maxColumnsHit ? { truncated: true } : {}),
-    summary: {
-      overflows,
-      minVarcharBase64: minRequiredVarchar,
-      maxVarcharBase64: maxRequiredVarchar,
-      jwtGuidance: overflows.cookie.length > 0
-        ? 'ML-DSA/SLH-DSA JWTs exceed 4 KiB browser cookie limits; use opaque session handles or HMAC-SHA-256 cookies for browsers.'
-        : 'Selected algorithms fit within 4 KiB browser cookie budget.',
-    },
+    summary: wireSummary,
   });
 }
 

@@ -139,6 +139,8 @@ function buildCensoredLedger(auditResult, options = {}) {
     currentWave: wave,
     counts: {
       total: classical + pqc,
+      mustFix: critical + high,
+      shouldFix: medium,
       classical,
       pqc,
       critical,
@@ -146,6 +148,14 @@ function buildCensoredLedger(auditResult, options = {}) {
       medium,
     },
     byRule: isPlainObject(summary && summary.byRule) ? summary.byRule : {},
+    handoffTargets: Array.isArray(summary && summary.handoffs)
+      ? summary.handoffs.map((h) => ({
+          target: sanitizeText(h.target, 32),
+          installed: Boolean(h.installed),
+          mustFix: Number(h.mustFix) || 0,
+          shouldFix: Number(h.shouldFix) || 0,
+        }))
+      : [],
     mosca: summary && summary.mosca
       ? {
           riskLevel: summary.mosca.riskLevel,
