@@ -36,11 +36,23 @@ test('all 11 versioned manifests are in lockstep at 0.1.0 and LICENSE is AGPL-3.
     const data = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     const ver = data.version || (data.metadata && data.metadata.version);
     assert.equal(ver, '0.1.0', `Manifest ${rel} expected version 0.1.0, got ${ver}`);
+    if (Array.isArray(data.plugins) && data.plugins.length > 0) {
+      for (const entry of data.plugins) {
+        assert.equal(entry.version, '0.1.0', `Manifest ${rel} plugin entry expected version 0.1.0, got ${entry.version}`);
+      }
+    }
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.license, 'AGPL-3.0-only');
   assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.devDependencies, undefined);
+  assert.equal(pkg.engines && pkg.engines.node, '>=18');
+
+  const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^\.maestro\/$/m);
+  assert.match(gitignore, /^\.local\/$/m);
+  assert.match(gitignore, /^\.crew\/$/m);
 
   const licenseText = fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8');
   assert.match(licenseText, /GNU AFFERO GENERAL PUBLIC LICENSE/);
@@ -48,10 +60,22 @@ test('all 11 versioned manifests are in lockstep at 0.1.0 and LICENSE is AGPL-3.
 
   const persona = JSON.parse(fs.readFileSync(path.join(ROOT, 'crew-persona.json'), 'utf8'));
   assert.equal(persona.id, 'cipherpunk');
+  assert.equal(persona.handle, 'CipherPunk');
+  assert.equal(persona.kind, 'domaincraft');
+  assert.equal(persona.squad, 'domaincraft');
   assert.equal(persona.pipelinePriority, 210);
   assert.equal(persona.wireEnvelope, '[CIPHERPUNK-CRYPTO]');
   assert.equal(persona.storeFile, '.cipherpunk.json');
   assert.equal(persona.enclaveAware, true);
+  assert.deepEqual(persona.alterEgos, [
+    { id: 'quint', name: 'Quantum Quint' },
+    { id: 'quinn', name: 'Quantum Quinn' },
+  ]);
+  assert.deepEqual(persona.gates, [
+    'Agile & Audited',
+    'Hybrid & Verified',
+    'Cutover-Proven',
+  ]);
   assert.deepEqual(persona.installerTargets.harnesses, SUPPORTED_HARNESSES);
 });
 
