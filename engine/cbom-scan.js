@@ -465,12 +465,12 @@ function readSiblingContext(targetDir, options = {}) {
     ctx.retentionSource = 'cli-flag';
   }
 
-  const tryReadJson = (rel) => {
+  const tryReadJson = (rel, maxBytes = 512 * 1024) => {
     const p = path.join(targetDir, rel);
     try {
       const st = assertNotSymlinkIfExists(p, rel);
       if (!st || !st.isFile()) return null;
-      return readJsonObjectBounded(p, 512 * 1024, rel, targetDir);
+      return readJsonObjectBounded(p, maxBytes, rel, targetDir);
     } catch {
       return null;
     }
@@ -529,17 +529,63 @@ function readSiblingContext(targetDir, options = {}) {
     if (tryReadJson(sib)) ctx.siblingsDetected.push(sib);
   }
 
-  // rustygraphify-out/graph.json -> reachability enrichment (optional accelerator)
-  const graph = tryReadJson(path.join('rustygraphify-out', 'graph.json'));
-  if (graph) {
-    ctx.siblingsDetected.push('rustygraphify-out/graph.json');
+  // Code-graph reachability enrichment (optional strictly read-only accelerator):
+  // Priority: .crew/graph.json (crew.code-graph.v1) -> .propellerhead-graph/graph.json
+  // (propellerhead.code-graph.v1 legacy) -> rustygraphify-out/graph.json (read-only legacy fallback).
+  const normalizeGraphFile = (raw) => {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!cleaned || cleaned.startsWith('/') || /^[a-zA-Z]:\//.test(cleaned)) return '';
+    if (cleaned.split('/').includes('..')) return '';
+    return cleaned;
+  };
+  const codeGraphCandidates = [
+    { rel: '.crew/graph.json', pathRel: path.join('.crew', 'graph.json') },
+    { rel: '.propellerhead-graph/graph.json', pathRel: path.join('.propellerhead-graph', 'graph.json') },
+    { rel: 'rustygraphify-out/graph.json', pathRel: path.join('rustygraphify-out', 'graph.json') },
+  ];
+  for (const cand of codeGraphCandidates) {
+    const graph = tryReadJson(cand.pathRel, 4 * 1024 * 1024);
+    if (!graph) continue;
+    ctx.siblingsDetected.push(cand.rel);
+    const nodeIdToFile = new Map();
     const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
     for (const n of nodes) {
       if (!n || typeof n !== 'object') continue;
-      const f = n.file || n.path || n.source_file || '';
-      if (f) ctx.graphReachableFiles.add(String(f).replace(/^\.\//, ''));
+      const f = normalizeGraphFile(n.file || n.path || n.source_file || '');
+      if (f) {
+        ctx.graphReachableFiles.add(f);
+        if (typeof n.id === 'string' && n.id.trim()) {
+          nodeIdToFile.set(n.id.trim(), f);
+        }
+      }
     }
-    if (ctx.graphReachableFiles.size > 0) ctx.reachabilitySource = 'rustygraphify-out/graph.json';
+    const edges = Array.isArray(graph.edges) ? graph.edges : [];
+    for (const e of edges) {
+      if (!e || typeof e !== 'object') continue;
+      const rawFrom =
+        (typeof e.from === 'string' && e.from.trim()) ||
+        (typeof e.source === 'string' && e.source.trim()) ||
+        '';
+      const rawTo =
+        (typeof e.to === 'string' && e.to.trim()) ||
+        (typeof e.target === 'string' && e.target.trim()) ||
+        '';
+      for (const endpoint of [rawFrom, rawTo]) {
+        if (!endpoint) continue;
+        const mapped = nodeIdToFile.get(endpoint);
+        if (mapped) {
+          ctx.graphReachableFiles.add(mapped);
+        } else {
+          const asFile = normalizeGraphFile(endpoint);
+          if (asFile && (asFile.includes('/') || asFile.includes('.'))) {
+            ctx.graphReachableFiles.add(asFile);
+          }
+        }
+      }
+    }
+    if (ctx.graphReachableFiles.size > 0) ctx.reachabilitySource = cand.rel;
+    break;
   }
 
   return ctx;

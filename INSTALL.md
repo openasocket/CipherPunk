@@ -19,7 +19,7 @@ The installer atomically syncs detected harnesses, installs the `~/.local/bin/ci
 
 ## 2. Optional External Crypto Tools & PQC Catalog Check
 
-CipherPunk's built-in engine works completely offline with zero external tools. To inspect or install optional ecosystem tools (`openssl`, `oqs-provider`, `cbomkit`, `testssl`, `pqc-nist-catalog`):
+CipherPunk's built-in engine works completely offline with zero external tools. To inspect or install optional ecosystem tools (`openssl`, `oqs-provider`, `cbomkit`, `testssl`, `crew-graph`, `pqc-nist-catalog` — `crew-graph` prefers SHA-256-verified prebuilt binaries from `https://github.com/openasocket/crew-graph/releases/latest` with `cargo install --git https://github.com/openasocket/crew-graph.git --locked crew-graph` fallback, and defers automatically when `crew-flashmob` owns `$CREW_CONFIG_DIR/graph-owner.json`):
 
 ```bash
 # Inspect availability (air-gap / enclave safe)

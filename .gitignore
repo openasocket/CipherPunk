@@ -3,6 +3,8 @@ node_modules/
 .cipherpunk-raw/
 .maestro/
 .crew/
+.propellerhead-graph/
+rustygraphify-out/
 .ai-audit/
 .sloptimize/
 .claude/settings.local.json

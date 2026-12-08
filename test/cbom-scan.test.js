@@ -377,3 +377,61 @@ test('cbom-scan resists exponential/cubic ReDoS, skips binary/minified/lockfiles
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('cbom-scan prioritizes .crew/graph.json -> .propellerhead-graph/graph.json -> rustygraphify-out/graph.json and parses from/to edges', () => {
+  const tmp = makeTempDir('cp-graph-prio-');
+  try {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'a.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    fs.writeFileSync(path.join(tmp, 'src', 'b.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+    fs.writeFileSync(path.join(tmp, 'src', 'orphan.js'), "const c = crypto.createCipheriv('aes-256-ecb', key, null);\n");
+
+    // 1. Seed legacy rustygraphify-out/graph.json AND .propellerhead-graph/graph.json (from/to edges)
+    fs.mkdirSync(path.join(tmp, 'rustygraphify-out'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'rustygraphify-out', 'graph.json'), JSON.stringify({
+      nodes: [{ file: 'src/orphan.js' }],
+      edges: [],
+    }));
+    fs.mkdirSync(path.join(tmp, '.propellerhead-graph'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.propellerhead-graph', 'graph.json'), JSON.stringify({
+      schema: 'propellerhead.code-graph.v1',
+      nodes: [{ id: 'src/a.js', file: 'src/a.js', language: 'javascript' }],
+      edges: [{ from: 'src/a.js', to: 'src/b.js', relation: 'imports' }],
+    }));
+
+    const pgRes = scanRepository(tmp);
+    assert.equal(pgRes.summary.reachabilitySource, '.propellerhead-graph/graph.json');
+    assert.equal(pgRes.findings.find((f) => f.file === 'src/a.js').reachable, true);
+    assert.equal(pgRes.findings.find((f) => f.file === 'src/b.js').reachable, true);
+    assert.equal(pgRes.findings.find((f) => f.file === 'src/orphan.js').reachable, false);
+
+    // 2. Seed canonical .crew/graph.json (crew.code-graph.v1) — must take highest priority
+    fs.mkdirSync(path.join(tmp, '.crew'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.crew', 'graph.json'), JSON.stringify({
+      schema: 'crew.code-graph.v1',
+      owner: 'crew-flashmob',
+      nodes: [{ id: 'node-b', file: 'src/b.js', language: 'javascript' }],
+      edges: [{ from: 'node-b', to: 'src/orphan.js', relation: 'calls' }],
+    }));
+
+    const cgRes = scanRepository(tmp);
+    assert.equal(cgRes.summary.reachabilitySource, '.crew/graph.json');
+    assert.equal(cgRes.findings.find((f) => f.file === 'src/b.js').reachable, true);
+    assert.equal(cgRes.findings.find((f) => f.file === 'src/orphan.js').reachable, true);
+    assert.equal(cgRes.findings.find((f) => f.file === 'src/a.js').reachable, false);
+
+    // 3. Symlinked .crew/graph.json is rejected fail-closed and never followed
+    const externalGraph = path.join(tmp, 'external.json');
+    fs.writeFileSync(externalGraph, JSON.stringify({
+      schema: 'crew.code-graph.v1',
+      nodes: [{ file: 'src/orphan.js' }],
+      edges: [],
+    }));
+    fs.unlinkSync(path.join(tmp, '.crew', 'graph.json'));
+    fs.symlinkSync(externalGraph, path.join(tmp, '.crew', 'graph.json'));
+    const symRes = scanRepository(tmp);
+    assert.equal(symRes.summary.reachabilitySource, '.propellerhead-graph/graph.json');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

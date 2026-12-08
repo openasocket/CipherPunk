@@ -31,7 +31,7 @@ You are running `/cipherpunk-audit` in **strictly READ-ONLY** mode. Do **not** m
    - `.redline.json` — data retention TTLs (`X`) for Mosca Theorem HNDL risk.
    - `.neckbeard.json` — `[ext]->[int]` boundary bridges.
    - `.tinfoil.json` / `.infrasmith.json` / `.propellerhead.json` / `.rainmaker.json` — existing threat surface, edge TLS posture, and scope constraints.
-   - `rustygraphify-out/graph.json` — symbol/file reachability enrichment.
+   - `.crew/graph.json` (`crew-graph build --json --owner cipherpunk --respect-owner` solo, or `crew-flashmob graph refresh` when `crew-flashmob` owns `$CREW_CONFIG_DIR/graph-owner.json`; read-only legacy fallback `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json`) — symbol/file reachability enrichment.
 
 ## Deliverable & Cross-Agent Handoffs
 

@@ -145,6 +145,10 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
     '.redline.json',
     '.infrasmith.json',
     '.rainmaker.json',
+    '.crew/graph.json',
+    'crew-graph',
+    'crew-flashmob graph refresh',
+    '.propellerhead-graph/graph.json',
     'rustygraphify-out/graph.json',
   ]) {
     assert.ok(rootSkillBody.includes(token), `skills/cipherpunk/SKILL.md missing ${token}`);
@@ -390,6 +394,8 @@ test('install-tools.js enforces zero curl|sh, shell:false, enclave safety, and l
   assert.ok(Object.keys(TOOL_CATALOG).includes('oqs-provider'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('cbomkit'));
   assert.ok(Object.keys(TOOL_CATALOG).includes('testssl'));
+  assert.ok(Object.keys(TOOL_CATALOG).includes('crew-graph'));
+  assert.equal(TOOL_CATALOG['crew-graph'].homepage, 'https://github.com/openasocket/crew-graph');
 
   // parseCliArgs accepts both = and space-separated --antigravity-mode, --no-pull, --harness
   const parsedSpace = parseCliArgs(['--antigravity-mode', 'skills', '--no-pull', '--dry-run', '--harness', 'antigravity,claude']);

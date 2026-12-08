@@ -33,9 +33,13 @@ const {
   fitHandoffBriefBudget,
 } = require('./handoffs');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
+const { findCrewGraphBinary, getGraphOwnership } = require('../lib/graph-owner');
 const {
   assertNoAncestorSymlinks,
   assertNotSymlinkIfExists,
+  filterWindowsPathext,
+  getHomeDir,
+  resolveCrewConfigDir,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 
@@ -214,15 +218,35 @@ function enforceCompactStdout(payload) {
 function probeOptionalBinary(name, env = process.env) {
   const isWin = process.platform === 'win32';
   const sep = isWin ? ';' : ':';
-  const dirs = String((env && env.PATH) || '').split(sep).filter(Boolean);
+  const pathDirs = String((env && (env.PATH || env.Path)) || '').split(sep).filter(Boolean);
+  const extraDirs = [];
+  try {
+    const home = getHomeDir(env);
+    if (home) {
+      extraDirs.push(path.join(home, '.local', 'bin'));
+      extraDirs.push(path.join(home, '.cargo', 'bin'));
+    }
+  } catch { /* ignore */ }
+  try {
+    extraDirs.push(path.join(resolveCrewConfigDir(env), 'bin'));
+  } catch { /* ignore */ }
+  const dirs = [...new Set([...pathDirs, ...extraDirs])];
+  const exts = isWin ? filterWindowsPathext(env && env.PATHEXT) : [''];
   for (const dir of dirs) {
-    const candidate = path.join(dir, name);
-    try {
-      const st = fs.statSync(candidate);
-      if (!st.isFile()) continue;
-      if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
-      return true;
-    } catch { /* next */ }
+    for (const ext of exts) {
+      const candidate = path.join(dir, isWin ? `${name}${ext}` : name);
+      try {
+        const st = fs.lstatSync(candidate);
+        if (st.isSymbolicLink()) {
+          const target = fs.statSync(candidate);
+          if (!target.isFile()) continue;
+        } else if (!st.isFile()) {
+          continue;
+        }
+        if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
+        return true;
+      } catch { /* next */ }
+    }
   }
   return false;
 }
@@ -237,8 +261,31 @@ function runDoctor(options = {}) {
     opensslCli: probeOptionalBinary('openssl', env),
     cbomkit: probeOptionalBinary('cbomkit', env) || probeOptionalBinary('cbomkit-theia', env),
     testssl: probeOptionalBinary('testssl', env) || probeOptionalBinary('testssl.sh', env),
+    crewGraph: findCrewGraphBinary(env).found,
     rustygraphify: probeOptionalBinary('rustygraphify', env),
   };
+
+  let graphOwnership;
+  try {
+    const own = getGraphOwnership({ env, cwd: target });
+    graphOwnership = {
+      owner: own.owner,
+      ownedByFlashmob: own.ownedByFlashmob,
+      ownershipSource: own.ownershipSource,
+      storePath: own.repoGraph.path,
+      present: own.repoGraph.present,
+      schema: own.repoGraph.schema,
+      ...(own.ownedByFlashmob
+        ? { delegateCommand: own.delegateCommand }
+        : { soloBuildCommand: own.soloBuildCommand }),
+    };
+  } catch {
+    graphOwnership = {
+      owner: null,
+      ownedByFlashmob: false,
+      error: 'GRAPH_OWNER_SYMLINK_REJECTED',
+    };
+  }
 
   return {
     persona: 'cipherpunk',
@@ -258,6 +305,7 @@ function runDoctor(options = {}) {
     },
     runtimes,
     optionalAccelerators,
+    graphOwnership,
     installedPeers: ensemble.installedPeers,
     ok: catalogLoaded.integrity.ok,
   };

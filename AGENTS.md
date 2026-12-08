@@ -36,7 +36,7 @@
 ## Standalone-First Posture (Zero External Dependencies)
 
 - CipherPunk operates **100% standalone** with **Node.js >= 18 stdlib only** — zero external npm packages, zero external CLI binaries, and zero sibling Crew agents required.
-- When optional external tools (`openssl`, `oqs-provider`, `cbomkit`, `testssl`, `rustygraphify`) or sibling Crew personas/stores (`.neckbeard.json`, `.redline.json`, `.tinfoil.json`, `.infrasmith.json`, `.propellerhead.json`, `.rainmaker.json`, `MeasureUp`, `CrewFlashMob`) are present, CipherPunk consumes them opportunistically to work faster and enrich telemetry.
+- When optional external tools (`openssl`, `oqs-provider`, `cbomkit`, `testssl`, `crew-graph`) or sibling Crew personas/stores (`.neckbeard.json`, `.redline.json`, `.tinfoil.json`, `.infrasmith.json`, `.propellerhead.json`, `.rainmaker.json`, `MeasureUp`, `CrewFlashMob`) are present, CipherPunk consumes them opportunistically to work faster and enrich telemetry.
 
 ## Grounded Candor & Anti-Sycophancy (§1.1 / §4.4)
 
@@ -61,7 +61,7 @@ Zero external npm dependencies (Node >= 18 stdlib only), `<= 8 KiB` compact JSON
 
 ## Crew Ecosystem Integration
 
-- Consumes `.neckbeard.json`, `.propellerhead.json`, `.tinfoil.json`, `.redline.json`, `.infrasmith.json`, `.rainmaker.json`, and `rustygraphify-out/graph.json` read-only.
+- Consumes `.neckbeard.json`, `.propellerhead.json`, `.tinfoil.json`, `.redline.json`, `.infrasmith.json`, `.rainmaker.json`, and code-graph JSON (`.crew/graph.json` via `crew-graph`, with read-only legacy fallback to `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json`) read-only. In solo mode, builds graphs with `crew-graph build --json --owner cipherpunk --respect-owner`; when `$CREW_CONFIG_DIR/graph-owner.json` or `.crew/graph.json` declares `owner: "crew-flashmob"`, yields writes and delegates refreshes to `crew-flashmob graph refresh`.
 - Emits SARIF 2.1.0 directly ingestible by `TinFoil/engine/ingest/sarif.js`.
 - Emits `CrewFlashMob` `plan.json` requests compatible with `CrewFlashMob/lib/flashmob.js` (`planFlashmob`).
 - Supports all 9 harnesses via `scripts/install-all.js` (default `--antigravity-mode=skills` 1x bridge) and optional external tools via `scripts/install-tools.js`.

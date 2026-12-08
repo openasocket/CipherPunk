@@ -95,7 +95,7 @@ test('CipherPunk executes end-to-end 100% standalone with empty PATH, empty HOME
   fs.mkdirSync(crewCfg, { recursive: true });
   fs.mkdirSync(path.join(repo, 'src', 'routes'), { recursive: true });
 
-  // Sterile environment: empty PATH (no openssl, git, cbomkit, testssl, rustygraphify, brew) and zero sibling Crew personas
+  // Sterile environment: empty PATH (no openssl, git, cbomkit, testssl, crew-graph, rustygraphify, brew) and zero sibling Crew personas
   const sterileEnv = {
     HOME: home,
     USERPROFILE: home,
@@ -108,7 +108,7 @@ test('CipherPunk executes end-to-end 100% standalone with empty PATH, empty HOME
   };
 
   try {
-    // Seed a target app with ZERO sibling .<peer>.json stores and ZERO rustygraphify-out
+    // Seed a target app with ZERO sibling .<peer>.json stores and ZERO code-graph directories
     fs.writeFileSync(path.join(repo, 'src', 'routes', 'auth.js'), [
       "const crypto = require('crypto');",
       "const cipher = crypto.createCipheriv('aes-256-ecb', key, null);",
@@ -134,7 +134,9 @@ test('CipherPunk executes end-to-end 100% standalone with empty PATH, empty HOME
     assert.equal(doc.optionalAccelerators.opensslCli, false);
     assert.equal(doc.optionalAccelerators.cbomkit, false);
     assert.equal(doc.optionalAccelerators.testssl, false);
+    assert.equal(doc.optionalAccelerators.crewGraph, false);
     assert.equal(doc.optionalAccelerators.rustygraphify, false);
+    assert.equal(doc.graphOwnership.ownedByFlashmob, false);
 
     // 2. datasets & kat: 100% air-gapped & verified
     const dsRes = await runCli(['datasets', '--json'], sterileEnv);
