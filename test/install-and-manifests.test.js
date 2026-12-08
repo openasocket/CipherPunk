@@ -16,7 +16,7 @@ const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 
-test('all 11 versioned manifests are in lockstep at 0.2.3 and LICENSE is AGPL-3.0-only', () => {
+test('all 11 versioned manifests are in lockstep at 0.2.4 and LICENSE is AGPL-3.0-only', () => {
   const manifestRelPaths = [
     'package.json',
     'plugin.json',
@@ -35,15 +35,15 @@ test('all 11 versioned manifests are in lockstep at 0.2.3 and LICENSE is AGPL-3.
   for (const rel of manifestRelPaths) {
     const data = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     const ver = data.version || (data.metadata && data.metadata.version);
-    assert.equal(ver, '0.2.3', `Manifest ${rel} expected version 0.2.3, got ${ver}`);
+    assert.equal(ver, '0.2.4', `Manifest ${rel} expected version 0.2.4, got ${ver}`);
     if (Array.isArray(data.plugins) && data.plugins.length > 0) {
       for (const entry of data.plugins) {
-        assert.equal(entry.version, '0.2.3', `Manifest ${rel} plugin entry expected version 0.2.3, got ${entry.version}`);
+        assert.equal(entry.version, '0.2.4', `Manifest ${rel} plugin entry expected version 0.2.4, got ${entry.version}`);
       }
     }
   }
   const piPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'pi-extension', 'package.json'), 'utf8'));
-  assert.equal(piPkg.version, '0.2.3');
+  assert.equal(piPkg.version, '0.2.4');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.license, 'AGPL-3.0-only');

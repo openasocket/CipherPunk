@@ -1,7 +1,7 @@
 {
   "name": "cipherpunk",
   "displayName": "CipherPunk",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Applied cryptography, post-quantum readiness (FIPS 203/204/205), CBOM/SARIF auditing, wire-budget simulation, and zero-downtime crypto-agility migrations.",
   "author": {
     "name": "cipherpunk contributors"
