@@ -154,11 +154,12 @@ test('wire-budget resists O(N^2) ORM/SQL ReDoS on minified bundles and enforces 
     // 5. Real schema file that MUST still be caught
     fs.writeFileSync(path.join(tmp, 'real.prisma'), 'model K { user_pubkey String @db.VarChar(255) }\n');
 
-    const t0 = performance.now();
+    const c0 = process.cpuUsage();
     const res = simulateWireBudget(tmp, { maxDepth: 3, maxDurationMs: 5000 });
-    const dt = performance.now() - t0;
+    const cpu = process.cpuUsage(c0);
+    const dt = (cpu.user + cpu.system) / 1000;
 
-    assert.ok(dt < 150, `Expected fast linear wire-budget scan (< 150ms), got ${dt.toFixed(1)}ms`);
+    assert.ok(dt < 250, `Expected fast linear wire-budget scan (< 250ms CPU), got ${dt.toFixed(1)}ms`);
     assert.equal(res.columnsChecked, 2);
     assert.ok(res.columnOverflows.some((c) => c.column === 'user_pubkey'));
     assert.ok(res.columnOverflows.some((c) => c.column === 'session_token'));

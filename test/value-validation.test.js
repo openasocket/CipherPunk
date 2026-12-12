@@ -251,12 +251,13 @@ test('Tier 3 value-validation: 200-file repository end-to-end scan completes in 
       fs.writeFileSync(path.join(tmp, `service_${i}.js`), body);
     }
 
-    const t0 = Date.now();
+    const c0 = process.cpuUsage();
     const res = scanRepository(tmp, { outDir });
-    const elapsedMs = Date.now() - t0;
+    const cpu = process.cpuUsage(c0);
+    const elapsedMs = (cpu.user + cpu.system) / 1000;
 
     assert.equal(res.summary.filesScanned, 200);
-    assert.ok(elapsedMs < 1000, `Expected 200-file scan < 1000 ms, took ${elapsedMs} ms`);
+    assert.ok(elapsedMs < 1000, `Expected 200-file scan < 1000 ms CPU, took ${elapsedMs.toFixed(1)} ms`);
     assert.ok(fs.existsSync(res.artifacts.cbom));
     assert.ok(fs.existsSync(res.artifacts.sarif));
     assert.ok(fs.existsSync(res.artifacts.cryptoMd));

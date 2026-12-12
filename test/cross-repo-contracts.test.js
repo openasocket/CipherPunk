@@ -15,6 +15,7 @@ const { generateMigrationPlan } = require('../engine/migration-planner');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const TINFOIL_SARIF_PATH = path.resolve(REPO_ROOT, '..', 'TinFoil', 'engine', 'ingest', 'sarif.js');
 const FLASHMOB_LIB_PATH = path.resolve(REPO_ROOT, '..', 'CrewFlashMob', 'lib', 'flashmob.js');
+const FLASHMOB_HARNESS_PATH = path.resolve(REPO_ROOT, '..', 'CrewFlashMob', 'lib', 'harness.js');
 
 test('Tier 2 contract: TinFoil SARIF 2.1.0 zero-drop ingestion preserves rule ID, severity, file, line, and sanitized message', (t) => {
   if (!fs.existsSync(TINFOIL_SARIF_PATH)) {
@@ -174,5 +175,30 @@ test('Tier 2 contract: CrewFlashMob planFlashmob validates emitted plan.json wit
     assert.ok(parsedBoard.posts.length >= 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Tier 2 contract: CipherPunk agents/*.md maxTurns never undercut CrewFlashMob DEFAULT_AGENT_TURN_LIMITS.hardMax', (t) => {
+  if (!fs.existsSync(FLASHMOB_HARNESS_PATH)) {
+    t.skip(`Sibling CrewFlashMob harness not present at ${FLASHMOB_HARNESS_PATH}`);
+    return;
+  }
+
+  const { DEFAULT_AGENT_TURN_LIMITS } = require(FLASHMOB_HARNESS_PATH);
+  const hardMax = Number(DEFAULT_AGENT_TURN_LIMITS && DEFAULT_AGENT_TURN_LIMITS.hardMax);
+  assert.ok(Number.isInteger(hardMax) && hardMax >= 500, `Expected CrewFlashMob hardMax >= 500, got ${hardMax}`);
+
+  const agentsDir = path.join(REPO_ROOT, 'agents');
+  const agentFiles = fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md'));
+  assert.ok(agentFiles.length >= 2);
+  for (const name of agentFiles) {
+    const content = fs.readFileSync(path.join(agentsDir, name), 'utf8');
+    const m = content.match(/^maxTurns:\s*(\d+)\b/m);
+    assert.ok(m, `agents/${name} missing maxTurns`);
+    const cap = Number(m[1]);
+    assert.ok(
+      cap >= hardMax,
+      `agents/${name} maxTurns (${cap}) must be >= CrewFlashMob hardMax (${hardMax})`
+    );
   }
 });

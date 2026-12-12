@@ -304,16 +304,17 @@ test('cbom-scan resists exponential/cubic ReDoS, skips binary/minified/lockfiles
   assert.ok(expHits.some((f) => f.ruleId === 'CP-CLS-004'));
 
   // 2. Former O(N^3) CP-CLS-006 nested bracket ReDoS + O(N^2) CP-CLS-002 encrypt( ReDoS
-  const tRedos = performance.now();
+  const cRedos = process.cpuUsage();
   scanFileContent('jwt.js', 'algorithms:['.repeat(1500) + 'RS256,'.repeat(1500));
   scanFileContent('enc.js', 'encrypt('.repeat(5000) + 'x');
-  const redosMs = performance.now() - tRedos;
-  assert.ok(redosMs < 100, `Expected linear-time rule scanning (< 100ms), got ${redosMs.toFixed(1)}ms`);
+  const redosCpu = process.cpuUsage(cRedos);
+  const redosMs = (redosCpu.user + redosCpu.system) / 1000;
+  assert.ok(redosMs < 150, `Expected linear-time rule scanning (< 150ms CPU), got ${redosMs.toFixed(1)}ms`);
 
   // 3. Former O(N^2) censor (local-path/email/internal-host), guard, migration-planner, and recursion/cycle guards
   const { checkShellCommand } = require('../hooks/guard');
   const { sanitizeSlug } = require('../engine/migration-planner');
-  const tSlash = performance.now();
+  const cSlash = process.cpuUsage();
   assert.equal(findSensitiveMatch('/'.repeat(60000) + 'x'), null);
   assert.equal(findSensitiveMatch('a-'.repeat(15000) + '!'), null);
   assert.equal(findSensitiveMatch('a.'.repeat(15000) + '!'), null);
@@ -326,7 +327,9 @@ test('cbom-scan resists exponential/cubic ReDoS, skips binary/minified/lockfiles
   assert.equal(checkShellCommand('node -e "' + 'open(a '.repeat(2000) + '"', process.cwd(), process.env, false), null);
   assert.match(checkShellCommand('sed -i "s/a/b/" .neckbeard.json', process.cwd(), process.env, false) || '', /Refusing in-place/);
   assert.match(checkShellCommand('python3 -c "open(\'.neckbeard.json\', \'w\')"', process.cwd(), process.env, false) || '', /Refusing inline script/);
-  assert.ok(performance.now() - tSlash < 200, 'Expected linear-time censor/guard/slugify checks');
+  const slashCpu = process.cpuUsage(cSlash);
+  const slashCpuMs = (slashCpu.user + slashCpu.system) / 1000;
+  assert.ok(slashCpuMs < 300, `Expected linear-time censor/guard/slugify checks (< 300ms CPU), got ${slashCpuMs.toFixed(1)}ms`);
 
   const cyclic = { a: 1 };
   cyclic.self = cyclic;

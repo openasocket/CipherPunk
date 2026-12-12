@@ -5,7 +5,7 @@ description: >
   migration engineer. Implements {v,alg,kid} envelopes, hybrid FIPS 203/204/205
   wrappers, constant-time fixes, and zero-downtime re-encryption pipelines.
 disallowedTools: Agent, Task, TeamCreate
-maxTurns: 25
+maxTurns: 500
 model: sonnet
 effort: high
 ---

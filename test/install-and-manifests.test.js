@@ -16,7 +16,7 @@ const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 
-test('all 11 versioned manifests are in lockstep at 0.2.4 and LICENSE is AGPL-3.0-only', () => {
+test('all 11 versioned manifests are in lockstep at 0.2.5 and LICENSE is AGPL-3.0-only', () => {
   const manifestRelPaths = [
     'package.json',
     'plugin.json',
@@ -35,15 +35,15 @@ test('all 11 versioned manifests are in lockstep at 0.2.4 and LICENSE is AGPL-3.
   for (const rel of manifestRelPaths) {
     const data = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     const ver = data.version || (data.metadata && data.metadata.version);
-    assert.equal(ver, '0.2.4', `Manifest ${rel} expected version 0.2.4, got ${ver}`);
+    assert.equal(ver, '0.2.5', `Manifest ${rel} expected version 0.2.5, got ${ver}`);
     if (Array.isArray(data.plugins) && data.plugins.length > 0) {
       for (const entry of data.plugins) {
-        assert.equal(entry.version, '0.2.4', `Manifest ${rel} plugin entry expected version 0.2.4, got ${entry.version}`);
+        assert.equal(entry.version, '0.2.5', `Manifest ${rel} plugin entry expected version 0.2.5, got ${entry.version}`);
       }
     }
   }
   const piPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'pi-extension', 'package.json'), 'utf8'));
-  assert.equal(piPkg.version, '0.2.4');
+  assert.equal(piPkg.version, '0.2.5');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.license, 'AGPL-3.0-only');
@@ -166,18 +166,70 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
   assert.match(implBody, /downgrade/i);
 });
 
-test('both agents (cipherpunk-engineer and read-only cipherpunk-verifier) pass Crew frontmatter rules', () => {
+test('both agents (cipherpunk-engineer and read-only cipherpunk-verifier) pass Crew frontmatter rules and Fleet Turn-Cap Alignment floors', () => {
+  const CREWFLASHMOB_HARD_MAX = 500;
+  const VERIFIER_FLOOR = 350;
+
+  const parseFrontmatterMaxTurns = (text, fileLabel) => {
+    const fmMatch = text.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(fmMatch, `${fileLabel} missing YAML frontmatter`);
+    const fm = fmMatch[1];
+    assert.doesNotMatch(fm, /^max_turns:/m, `${fileLabel} must use canonical maxTurns (not low/duplicate max_turns)`);
+    const m = fm.match(/^maxTurns:\s*(\d+)\b/m);
+    assert.ok(m, `${fileLabel} missing numeric maxTurns`);
+    return Number(m[1]);
+  };
+
   const eng = fs.readFileSync(path.join(ROOT, 'agents', 'cipherpunk-engineer.md'), 'utf8');
   assert.match(eng, /^disallowedTools:.*\bAgent\b.*\bTask\b.*\bTeamCreate\b/m);
-  assert.match(eng, /^maxTurns:\s*(?:[1-9]|[12]\d|30)\b/m);
+  const engTurns = parseFrontmatterMaxTurns(eng, 'agents/cipherpunk-engineer.md');
+  assert.ok(
+    engTurns >= CREWFLASHMOB_HARD_MAX,
+    `agents/cipherpunk-engineer.md maxTurns (${engTurns}) must be >= CrewFlashMob hardMax (${CREWFLASHMOB_HARD_MAX})`
+  );
 
   const ver = fs.readFileSync(path.join(ROOT, 'agents', 'cipherpunk-verifier.md'), 'utf8');
   assert.match(ver, /^disallowedTools:.*\bAgent\b.*\bTask\b.*\bTeamCreate\b/m);
   assert.match(ver, /^disallowedTools:.*\bWrite\b.*\bEdit\b.*\bMultiEdit\b.*\bNotebookEdit\b/m);
   assert.match(ver, /^permissionMode:\s*plan\b/m);
-  assert.match(ver, /^maxTurns:\s*(?:[1-9]|1\d|20)\b/m);
+  const verTurns = parseFrontmatterMaxTurns(ver, 'agents/cipherpunk-verifier.md');
+  assert.ok(
+    verTurns >= VERIFIER_FLOOR && verTurns >= CREWFLASHMOB_HARD_MAX,
+    `agents/cipherpunk-verifier.md maxTurns (${verTurns}) must be >= ${CREWFLASHMOB_HARD_MAX} (verifier floor ${VERIFIER_FLOOR}, audit/hardMax ${CREWFLASHMOB_HARD_MAX})`
+  );
   assert.match(ver, /^model:\s*\S+/m);
   assert.match(ver, /^effort:\s*\S+/m);
+
+  // Every agent in agents/*.md must stay >= CrewFlashMob floor and no agent/skill may embed soft tool-call caps
+  const softToolCapRe = /\b(?:at most|no more than|max(?:imum)?|limit(?:ed)? to|cap(?:ped)? at)\s+\d+\s+tool[- ]calls?\b/i;
+  const agentFiles = fs.readdirSync(path.join(ROOT, 'agents')).filter((f) => f.endsWith('.md'));
+  assert.ok(agentFiles.length >= 2);
+  for (const name of agentFiles) {
+    const content = fs.readFileSync(path.join(ROOT, 'agents', name), 'utf8');
+    const turns = parseFrontmatterMaxTurns(content, `agents/${name}`);
+    const isReadOnlyVerifier = /verifier|reviewer/i.test(name);
+    const minRequired = isReadOnlyVerifier ? VERIFIER_FLOOR : CREWFLASHMOB_HARD_MAX;
+    assert.ok(
+      turns >= minRequired,
+      `agents/${name} maxTurns (${turns}) must be >= ${minRequired} to never undercut CrewFlashMob turn budgets`
+    );
+    assert.doesNotMatch(content, softToolCapRe, `agents/${name} must not contain soft tool-call caps`);
+  }
+
+  for (const skill of fs.readdirSync(path.join(ROOT, 'skills'))) {
+    const skillPath = path.join(ROOT, 'skills', skill, 'SKILL.md');
+    if (fs.existsSync(skillPath)) {
+      const content = fs.readFileSync(skillPath, 'utf8');
+      assert.doesNotMatch(content, softToolCapRe, `skills/${skill}/SKILL.md must not contain soft tool-call caps`);
+      assert.doesNotMatch(content, /\bmax[_-]?turns\s*[:=]\s*(?:[1-9]|[1-9]\d|[12]\d\d|3[0-4]\d)\b/i, `skills/${skill}/SKILL.md must not embed low turn caps (< 350)`);
+    }
+  }
+
+  // README.md agent table must stay aligned with agent maxTurns (no stale low caps like 20/25/30)
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.ok(readme.includes(`\`maxTurns: ${engTurns}\``), `README.md must document cipherpunk-engineer maxTurns: ${engTurns}`);
+  assert.ok(readme.includes(`\`maxTurns: ${verTurns}\``), `README.md must document cipherpunk-verifier maxTurns: ${verTurns}`);
+  assert.doesNotMatch(readme, /\bmaxTurns:\s*(?:[1-9]|[1-9]\d|[12]\d\d|3[0-4]\d)\b/, 'README.md must not contain low maxTurns (< 350)');
 });
 
 test('canonical hero character portraits, dual banners, diagrams, icons, and SVGs exist with exact dimensions', () => {

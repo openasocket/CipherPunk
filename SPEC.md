@@ -1,4 +1,4 @@
-# CipherPunk Technical Specification (v0.2.4)
+# CipherPunk Technical Specification (v0.2.5)
 
 ## 1. Overview
 
@@ -52,3 +52,4 @@ $$R = (X + Y) - Z$$
 - Symlink-rejection via `lstatSync` and ancestor traversal checks on all reads and writes.
 - `--enclave` guarantees zero outbound network connections across CLI, probe, datasets, and tool installers.
 - All CLI `--json` stdout responses are capped at `<= 8192` UTF-8 bytes (`8 KiB`).
+- Subagent turn ceilings in `agents/*.md` are aligned to CrewFlashMob v0.8.8's `hardMax` ceiling (`maxTurns: 500`, `>= 500` for primary/worker agents and `>= 350` for read-only auditors/verifiers/reviewers) so static frontmatter never truncates dynamic work-anchored turn budgets.
