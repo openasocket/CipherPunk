@@ -127,9 +127,9 @@ function scrubChildEnv(env = process.env) {
 function readCurrentVersion() {
   try {
     const pkg = readJsonObjectBounded(path.join(ROOT, 'package.json'), MAX_MANIFEST_BYTES, 'package.json');
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.2.5';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.2.6';
   } catch {
-    return '0.2.5';
+    return '0.2.6';
   }
 }
 
@@ -497,11 +497,56 @@ function parseCliArgs(argv = []) {
   return opts;
 }
 
-function syncCliShim(home, opts) {
+function isPathUnderTmpDir(targetPath) {
+  try {
+    const tmpRaw = path.resolve(os.tmpdir());
+    const tmpReal = fs.existsSync(tmpRaw) ? fs.realpathSync(tmpRaw) : tmpRaw;
+    const resolved = path.resolve(targetPath);
+    const targetReal = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+    for (const base of [tmpRaw, tmpReal]) {
+      for (const cand of [resolved, targetReal]) {
+        const rel = path.relative(base, cand);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return true;
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function resolveDurableCliPath(home, version, env = process.env) {
+  const defaultCli = path.join(ROOT, 'engine', 'cli.js');
+  if (!isPathUnderTmpDir(ROOT)) return defaultCli;
+  const claudeRoot = (env && env.CLAUDE_CONFIG_DIR) || path.join(home, '.claude');
+  const codexRoot = (env && env.CODEX_HOME) || path.join(home, '.codex');
+  const cursorRoot = (env && env.CURSOR_CONFIG_DIR) || path.join(home, '.cursor');
+  const candidates = [
+    path.join(home, '.gemini', 'config', 'plugins', PLUGIN_ID, 'engine', 'cli.js'),
+    path.join(claudeRoot, 'plugins', 'marketplaces', PLUGIN_ID, 'engine', 'cli.js'),
+    path.join(claudeRoot, 'plugins', 'cache', PLUGIN_ID, PLUGIN_ID, version, 'engine', 'cli.js'),
+    path.join(codexRoot, 'plugins', 'cache', PLUGIN_ID, PLUGIN_ID, version, 'engine', 'cli.js'),
+    path.join(home, '.grok', 'installed-plugins', `${PLUGIN_ID}-local`, 'engine', 'cli.js'),
+    path.join(home, '.gemini', 'extensions', PLUGIN_ID, 'engine', 'cli.js'),
+    path.join(home, '.pi', 'agent', 'extensions', PLUGIN_ID, 'engine', 'cli.js'),
+    path.join(home, '.config', 'opencode', 'plugins', PLUGIN_ID, 'engine', 'cli.js'),
+    path.join(cursorRoot, 'plugins', PLUGIN_ID, 'engine', 'cli.js'),
+  ];
+  for (const cand of candidates) {
+    try {
+      const st = fs.lstatSync(cand);
+      if (!st.isSymbolicLink() && st.isFile()) return cand;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+function syncCliShim(home, version, opts) {
   const binDir = path.join(home, '.local', 'bin');
   const isWin = process.platform === 'win32';
   const shimPath = path.join(binDir, isWin ? 'cipherpunk.cmd' : 'cipherpunk');
-  const cliPath = path.join(ROOT, 'engine', 'cli.js');
+  const cliPath = resolveDurableCliPath(home, version, opts && opts.env);
+  if (!cliPath) {
+    return { targetPath: shimPath, action: `kept existing CLI shim (source is ephemeral temp clone)` };
+  }
   const content = isWin
     ? `@echo off\r\nnode "${cliPath}" %*\r\n`
     : `#!/usr/bin/env sh\nexec node "${cliPath}" "$@"\n`;
@@ -571,7 +616,7 @@ function syncAllHarnesses(options = {}) {
   }
 
   const presence = registerPersonaPresence({ env, dryRun });
-  const cliShim = syncCliShim(home, opts);
+  const cliShim = syncCliShim(home, version, opts);
 
   return {
     persona: PLUGIN_ID,

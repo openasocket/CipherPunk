@@ -35,6 +35,12 @@ const {
 const { detectCrewEnsemble } = require('../hooks/ensemble');
 const { findCrewGraphBinary, getGraphOwnership } = require('../lib/graph-owner');
 const {
+  parseIntervalHours,
+  updateAutoUpdateConfig,
+  checkAndMaybeAutoUpdate,
+  getAutoUpdateStatusSummary,
+} = require('../lib/auto-update');
+const {
   assertNoAncestorSymlinks,
   assertNotSymlinkIfExists,
   filterWindowsPathext,
@@ -61,19 +67,20 @@ function formatHelp() {
     '  attest            Create a SHA-256 signed remote TLS probe scope attestation (--human-confirmed)',
     '  kat               Run air-gapped NIST PQC catalog integrity & KAT/property verification harness',
     '  memory [action]   Manage censored .cipherpunk.json ledger, CBOM diffs, exception expiries & enclave memory',
+    '  update [action]   Manage solo daily (24h) auto-update: status | config | check (defers to CrewFlashMob when present)',
     '  datasets          Inspect & verify pinned pqc-nist-catalog SHA-256 digest',
     '  doctor            Inspect standalone runtime PQC readiness, catalog health & optional accelerators',
     '',
     'Options:',
     '  --json                  Emit compact <= 8 KiB machine-readable JSON to stdout',
-    '  --enclave               Air-gapped mode (hard-blocks outbound network probes)',
+    '  --enclave               Air-gapped mode (hard-blocks outbound network probes and auto-updates)',
     '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
     '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
     '  --retention-years <n>   (audit / plan / handoff) Explicit data confidentiality horizon X for Mosca HNDL (X + Y > Z)',
     '  --verbosity <mode>      (audit / plan / handoff) Reporting verbosity: high-only | high-med (high/med, default) | all',
     '  --min-severity <level>  (audit / plan / handoff) Explicit minimum severity override: critical|high|medium|low|all',
     '  --target <persona|all>  (handoff) Target sibling persona: all|tinfoil|edgelord|neckbeard|infrasmith|propellerhead|redline|measureup|rainmaker',
-    '  --timeout-ms <ms>       (audit / wire-budget / plan / handoff) Wall-clock scan time budget in milliseconds',
+    '  --timeout-ms <ms>       (audit / wire-budget / plan / handoff / update) Wall-clock scan or HTTP timeout in ms',
     '  --standalone            (plan) Force solo CipherPunk ownership across all 4 waves',
     '  --emit-flashmob         (plan) Emit optional CrewFlashMob-compatible plan.json payload',
     '  --host <host>           (probe / attest / plan --emit-flashmob) Target host or CrewFlashMob harness',
@@ -84,6 +91,13 @@ function formatHelp() {
     '  --human-confirmed       (attest) Explicit human confirmation flag',
     '  --key <k> --value <v>   (memory pin|edit|forget) Enclave memory note key/value',
     '  --confirm               (memory reset) Confirm clearing enclave memory',
+    '  --enable|--disable|--toggle (update config) Enable, disable, or toggle solo daily auto-update',
+    '  --interval-hours <1..168>   (update config) Set solo auto-update interval in hours (default: 24)',
+    '  --harness <id>          (update status|check) Explicit CLI harness override',
+    '  --force                 (update check) Check immediately regardless of 24h interval or disabled flag',
+    '  --check-only            (update check) Check latest release without applying updates',
+    '  --background            (update check) Silent background worker mode (0 stdout bytes)',
+    '  --ignore-flashmob       (update check) Bypass CrewFlashMob deferral for manual solo checks',
     '  --verify                (datasets) Strictly verify catalog SHA-256 digest fail-closed',
     '  --catalog <file>        (kat / datasets) Verify custom catalog file fail-closed',
     '  -h, --help              Show help',
@@ -119,6 +133,15 @@ function parseArgs(argv) {
     algorithms: null,
     key: null,
     value: null,
+    enable: false,
+    disable: false,
+    toggle: false,
+    force: false,
+    checkOnly: false,
+    background: false,
+    ignoreFlashmob: false,
+    harness: null,
+    intervalHours: null,
     help: false,
   };
 
@@ -134,7 +157,19 @@ function parseArgs(argv) {
     else if (tok === '--human-confirmed') out.humanConfirmed = true;
     else if (tok === '--confirm') out.confirm = true;
     else if (tok === '--verify') out.verify = true;
-    else if (tok === '--out' || tok.startsWith('--out=')) {
+    else if (tok === '--enable') out.enable = true;
+    else if (tok === '--disable') out.disable = true;
+    else if (tok === '--toggle') out.toggle = true;
+    else if (tok === '--force') out.force = true;
+    else if (tok === '--check-only') out.checkOnly = true;
+    else if (tok === '--background') out.background = true;
+    else if (tok === '--ignore-flashmob') out.ignoreFlashmob = true;
+    else if (tok === '--harness' || tok.startsWith('--harness=')) {
+      out.harness = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
+    } else if (tok === '--interval-hours' || tok.startsWith('--interval-hours=')) {
+      const rawHours = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
+      out.intervalHours = parseIntervalHours(rawHours);
+    } else if (tok === '--out' || tok.startsWith('--out=')) {
       out.outDir = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
     } else if (tok === '--host' || tok.startsWith('--host=')) {
       out.host = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : args[++i];
@@ -177,6 +212,8 @@ function parseArgs(argv) {
     out.subcommand = positionals[1] || 'status';
     if (positionals[2]) out.target = positionals[2];
   } else if (out.command === 'verbosity') {
+    out.subcommand = positionals[1] || 'status';
+  } else if (out.command === 'update') {
     out.subcommand = positionals[1] || 'status';
   } else if (positionals.length > 1) {
     out.target = positionals[1];
@@ -287,6 +324,22 @@ function runDoctor(options = {}) {
     };
   }
 
+  let autoUpdate;
+  try {
+    const au = getAutoUpdateStatusSummary({ env });
+    autoUpdate = {
+      enabled: au.enabled,
+      intervalHours: au.intervalHours,
+      status: au.status,
+      deferredToFlashmob: au.deferredToFlashmob,
+    };
+  } catch {
+    autoUpdate = {
+      enabled: false,
+      error: 'AUTO_UPDATE_SYMLINK_REJECTED',
+    };
+  }
+
   return {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
@@ -306,6 +359,7 @@ function runDoctor(options = {}) {
     runtimes,
     optionalAccelerators,
     graphOwnership,
+    autoUpdate,
     installedPeers: ensemble.installedPeers,
     ok: catalogLoaded.integrity.ok,
   };
@@ -541,6 +595,56 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     payload = runKatHarness({ catalogPath: opts.catalogPath, enclave, env });
   } else if (opts.command === 'memory') {
     payload = runMemoryCommand(opts, env);
+  } else if (opts.command === 'update') {
+    const action = String(opts.subcommand || 'status').trim().toLowerCase();
+    const effectiveEnv = enclave ? { ...env, CREW_ENCLAVE: '1' } : env;
+    if (action === 'status' || action === 'show') {
+      payload = {
+        persona: 'cipherpunk',
+        wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+        mode: 'update',
+        action: 'status',
+        ...getAutoUpdateStatusSummary({ env: effectiveEnv, harness: opts.harness }),
+      };
+    } else if (action === 'config' || action === 'set') {
+      if (opts.enable && opts.disable) {
+        throw new Error('Cannot pass both --enable and --disable to update config');
+      }
+      const patch = {};
+      if (opts.toggle) patch.toggle = true;
+      else if (opts.enable) patch.enabled = true;
+      else if (opts.disable) patch.enabled = false;
+      if (opts.intervalHours !== null) patch.intervalHours = opts.intervalHours;
+      const saved = updateAutoUpdateConfig(patch, { env: effectiveEnv });
+      payload = {
+        persona: 'cipherpunk',
+        wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+        mode: 'update',
+        action: 'config',
+        ...saved,
+      };
+    } else if (action === 'check' || action === 'run') {
+      const checkRes = await checkAndMaybeAutoUpdate({
+        env: effectiveEnv,
+        harness: opts.harness,
+        force: opts.force,
+        checkOnly: opts.checkOnly,
+        ignoreFlashmob: opts.ignoreFlashmob,
+        ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { timeoutMs: opts.timeoutMs } : {}),
+      });
+      payload = {
+        persona: 'cipherpunk',
+        wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+        mode: 'update',
+        action: 'check',
+        ...checkRes,
+      };
+      if (opts.background) {
+        return { exitCode: 0, text: '', silent: true, payload };
+      }
+    } else {
+      throw new Error(`Unknown update subcommand: ${action} (expected status | config | check)`);
+    }
   } else if (opts.command === 'datasets') {
     payload = {
       persona: 'cipherpunk',
@@ -572,7 +676,9 @@ if (require.main === module) {
   const wantJson = argv.includes('--json');
   runCli(argv, process.env)
     .then((res) => {
-      process.stdout.write(res.text + '\n');
+      if (!res.silent && res.text !== '') {
+        process.stdout.write(res.text + '\n');
+      }
       process.exit(res.exitCode);
     })
     .catch((err) => {

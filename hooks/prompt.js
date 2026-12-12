@@ -16,6 +16,7 @@ const {
   setReportVerbosityPreference,
   resetReportVerbosityPreference,
 } = require('../engine/memory');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 function parseCommand(raw) {
   const text = String(raw || '').trim();
@@ -63,7 +64,7 @@ function parseCommand(raw) {
   return { type: 'one-shot', level: 'full', readonly: false };
 }
 
-function handlePrompt(input = {}, env = process.env) {
+function handlePrompt(input = {}, env = process.env, options = {}) {
   const prompt = (input && (input.prompt || input.text || input.message)) || '';
   const sid = (input && (input.session_id || input.sessionId)) || '';
   const parsed = parseCommand(prompt);
@@ -76,6 +77,17 @@ function handlePrompt(input = {}, env = process.env) {
       }
     }
     return '';
+  }
+
+  if (parsed.type !== 'disable') {
+    try {
+      maybeSpawnBackgroundUpdateCheck({
+        env: env || process.env,
+        ...(options && options.autoUpdate && typeof options.autoUpdate === 'object' ? options.autoUpdate : {}),
+      });
+    } catch {
+      // Non-blocking, zero extra stdout bytes
+    }
   }
 
   const curAct = resolveActivation('cipherpunk', sid, env);

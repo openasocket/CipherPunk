@@ -1,4 +1,4 @@
-# CipherPunk Technical Specification (v0.2.5)
+# CipherPunk Technical Specification (v0.2.6)
 
 ## 1. Overview
 
@@ -8,13 +8,13 @@ CipherPunk (`Quantum Quint` / `Quantum Quinn`) is a standalone, zero-dependency 
 
 | Component | Path | Responsibility |
 | --- | --- | --- |
-| Unified CLI | `engine/cli.js` | Routes `audit`, `wire-budget`, `plan`, `probe`, `kat`, `datasets`, `doctor`; enforces `<= 8 KiB` compact JSON stdout |
+| Unified CLI | `engine/cli.js` | Routes `audit`, `wire-budget`, `plan`, `handoff`, `verbosity`, `probe`, `attest`, `kat`, `memory`, `update`, `datasets`, `doctor`; enforces `<= 8 KiB` compact JSON stdout |
 | CBOM & Crypto Scanner | `engine/cbom-scan.js` | Detects classical bugs (`CP-CLS-*`), PQC readiness gaps (`CP-PQC-*`), Mosca HNDL risk (`X + Y > Z`), runtime/container PQC matrix, CycloneDX 1.6 CBOM, SARIF 2.1.0, `CRYPTO.md` |
 | Wire-Budget Simulator | `engine/wire-budget.js` | Evaluates FIPS 203/204/205 & X-Wing byte sizes vs 4 KiB cookies, 8 KiB headers, SQL `VARCHAR(n)`, JWT bloat, and QUIC/TLS MTU |
 | Migration Planner | `engine/migration-planner.js` | Generates 4-wave zero-downtime migration DAG (Wave 0..4) and `--emit-flashmob` CrewFlashMob `plan.json` requests |
 | Attested TLS Probe | `engine/tls-cert-probe.js` | Inspects TLS key exchange groups (`X25519MLKEM768` vs classical) & cert chains; loopback default, signed attestation required for remote hosts, hard-blocked in `--enclave` |
 | KAT Harness & Catalog | `engine/kat-harness.js`, `engine/datasets.js` | Air-gapped SHA-256 verified `pqc-nist-catalog` + NIST ACVP vectors + live round-trip, tamper, downgrade, dual-read, hybrid combiner, and constant-time checks |
-| Safety Primitives | `lib/fs-safe.js`, `lib/censor.js` | Symlink `lstatSync` fail-closed, bounded reads, atomic writes, RT-GATE-01 censorship |
+| Safety Primitives & Solo Auto-Update | `lib/fs-safe.js`, `lib/censor.js`, `lib/auto-update.js` | Symlink `lstatSync` fail-closed, bounded reads, atomic writes, RT-GATE-01 censorship, and daily (24h) solo CLI auto-updater with CrewFlashMob deferral |
 | 9-Harness & Tool Installers | `scripts/install-all.js`, `scripts/install-tools.js` | Syncs all 9 AI harnesses (default Antigravity 1x skills mode) + Crew registry + optional external tools (`shell: false`, zero `curl|sh`) |
 
 ## 3. Rule Taxonomy

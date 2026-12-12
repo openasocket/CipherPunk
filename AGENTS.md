@@ -56,6 +56,7 @@ Zero external npm dependencies (Node >= 18 stdlib only), `<= 8 KiB` compact JSON
 - `node engine/cli.js attest --host <host> --approved-by <name> --human-confirmed [--ttl-days <1..7>] [--out <file>] [--json]`
 - `node engine/cli.js kat [--json]`
 - `node engine/cli.js memory [status|sync|diff|inspect|pin|forget|reset] [dir] [--json]`
+- `node engine/cli.js update [status|config|check] [--enable|--disable|--toggle] [--interval-hours <1..168>] [--harness <id>] [--force] [--check-only] [--background] [--enclave] [--json]`
 - `node engine/cli.js datasets [--verify] [--json]`
 - `node engine/cli.js doctor [--json]`
 
@@ -65,6 +66,7 @@ Zero external npm dependencies (Node >= 18 stdlib only), `<= 8 KiB` compact JSON
 - Emits SARIF 2.1.0 directly ingestible by `TinFoil/engine/ingest/sarif.js`.
 - Emits `CrewFlashMob` `plan.json` requests compatible with `CrewFlashMob/lib/flashmob.js` (`planFlashmob`).
 - Supports all 9 harnesses via `scripts/install-all.js` (default `--antigravity-mode=skills` 1x bridge) and optional external tools via `scripts/install-tools.js`.
+- Includes a built-in daily (24-hour) solo auto-updater (`lib/auto-update.js`, state in `$CREW_CONFIG_DIR/auto-update/cipherpunk.json`, `0o600`, `wx` lockfile) that triggers non-blockingly from `hooks/session-start.js` with 0 extra stdout bytes, hard-blocks in `--enclave`/`CREW_ENCLAVE=1`/`CREW_NO_NETWORK=1` and Crew Desktop (`CREW_APP=1`), refuses dirty local git worktrees, and defers (`deferred_to_flashmob`) whenever CrewFlashMob's 8-hour fleet updater is installed and enabled.
 
 ## Commit, Trailer & Release Convention
 

@@ -1,6 +1,6 @@
 {
   "name": "cipherpunk",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "description": "Applied cryptography, post-quantum readiness (FIPS 203/204/205), CBOM/SARIF auditing, and zero-downtime crypto-agility migrations (Quantum Quint / Quantum Quinn) for the Crew Universe.",
   "license": "AGPL-3.0-only",
