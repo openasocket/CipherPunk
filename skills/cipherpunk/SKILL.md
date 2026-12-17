@@ -36,6 +36,7 @@ Push back immediately without sycophancy on:
 - **Hand Off Relevant Findings to Sibling Agents (FlashMob & Solo):** Always emit and surface cross-agent handoffs (`crew-handoffs.json`, `HANDOFFS.md`, `findings.sarif`, or `node engine/cli.js handoff --json`) for `TinFoil`, `EdgeLord`, `NeckBeard`, `InfraSmith`, `PropellerHead`, `RedLine`, `MeasureUp`, and `RainMaker`:
   - **Inside a Crew FlashMob:** Post `[CREW-SYNC] cipherpunk -> <target>` handoff lines to the active `.crew/flashmob/<name>/board.md` so peer slices immediately improve their results.
   - **Running Singularly (Solo):** Present the **Cross-Agent Handoffs** table (target agent, Must-Fix / Should-Fix counts, rules/signals, and follow-up command/artifact) in your reply alongside the generated handoff artifacts.
+- **Micro-Spark:** Gate `CREW_MICROSPARK!=off/0`, `CREW_MICROSPARK_STANDALONE!=0`, `microspark.json` (`crew-flashmob microspark persona-contract|toggle --persona cipherpunk`); 0-token skip if off/trivial/no CLI opt-in. When: crypto boundary, attestation/signing, PQC (no Wave 1; Wave 2 sharpen/standalone). How: 1 zero-tool check (implicit trust vs verifiable agile envelopes?) -> 1-3 `SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target= | hypothesis= | check=` on gaps.
 
 ## Skills & Crew Wire
 

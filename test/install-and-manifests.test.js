@@ -164,6 +164,29 @@ test('all 6 skills enforce disable-model-invocation: true and UTF-8 description 
   assert.match(implBody, /KAT|kat/);
   assert.match(implBody, /tamper/i);
   assert.match(implBody, /downgrade/i);
+
+  // Zero-bloat standalone Micro-Spark hook (<= 480 B) covering Gate, When, and How
+  const sparkMatch = rootSkillBody.match(/^- \*\*Micro-Spark:\*\*[^\n]+$/m);
+  assert.ok(sparkMatch, 'skills/cipherpunk/SKILL.md missing standalone Micro-Spark bullet');
+  const sparkBytes = Buffer.byteLength(sparkMatch[0], 'utf8');
+  assert.ok(sparkBytes <= 480, `Micro-Spark hook exceeds 480 B budget (${sparkBytes} B)`);
+  for (const token of [
+    'CREW_MICROSPARK',
+    'CREW_MICROSPARK_STANDALONE',
+    'microspark.json',
+    'persona-contract',
+    'toggle',
+    '--persona cipherpunk',
+    '0-token skip',
+    'When:',
+    'Wave 1',
+    'Wave 2',
+    'How:',
+    'zero-tool',
+    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=',
+  ]) {
+    assert.ok(sparkMatch[0].includes(token), `Micro-Spark hook missing required token: ${token}`);
+  }
 });
 
 test('both agents (cipherpunk-engineer and read-only cipherpunk-verifier) pass Crew frontmatter rules and Fleet Turn-Cap Alignment floors', () => {
