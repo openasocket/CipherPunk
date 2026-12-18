@@ -10,17 +10,24 @@ const {
   CREW_GRAPH_RELEASE_BASE,
   CREW_GRAPH_REPO_URL,
   FLASHMOB_OWNER,
+  MIN_CREW_GRAPH_VERSION,
   PERSONA_OWNER,
   buildSoloCrewGraphArgs,
+  compareSemver,
+  ensureRepoGraph,
   findCrewGraphBinary,
+  formatGraphAbsentLine,
+  getCrewGraphVersion,
   getGraphOwnership,
+  parseCrewGraphVersion,
   parseSha256Sums,
   readGraphOwner,
   resolveCrewGraphReleaseAsset,
   runSoloGraphBuild,
   verifySha256Buffer,
 } = require('../lib/graph-owner');
-const { runToolInstaller, TOOL_CATALOG } = require('../scripts/install-tools');
+const { parseArgs: parseInstallToolsArgs, runToolInstaller, TOOL_CATALOG } = require('../scripts/install-tools');
+const { scanRepository } = require('../engine/cbom-scan');
 const { runCli } = require('../engine/cli');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -260,6 +267,224 @@ test('CrewFlashMob ownership takeover defers builds, tool installs, and rejects 
     fs.symlinkSync(outside, path.join(crewCfg, 'graph-owner.json'));
     assert.throws(() => readGraphOwner({ env }), /Refusing symlink/);
     assert.throws(() => runToolInstaller({ check: true, env }), /Refusing symlink/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('SKILL.md graph gate bootstraps missing .crew/graph.json (no skip-before-build) and enforces GRAPH-ABSENT disclosure', () => {
+  for (const rel of ['skills/cipherpunk/SKILL.md', 'skills/cipherpunk-audit/SKILL.md']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.ok(Buffer.byteLength(content, 'utf8') <= 24576, `${rel} exceeds 24 KiB budget`);
+
+    const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(fmMatch, `${rel} missing frontmatter`);
+    assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m, `${rel} must preserve disable-model-invocation: true`);
+    const descMatch = fmMatch[1].match(/^description:\s*"([^"]+)"$/m);
+    assert.ok(descMatch, `${rel} missing quoted single-line description`);
+    assert.ok(Buffer.byteLength(descMatch[1], 'utf8') <= 140, `${rel} description exceeds 140 UTF-8 B`);
+
+    // Must bootstrap missing .crew/graph.json instead of silently skipping via test -f
+    assert.doesNotMatch(content, /\btest\s+-f\s+\.crew\/graph\.json\b/, `${rel} must not contain self-defeating test -f .crew/graph.json skip-before-build`);
+    assert.ok(content.includes('CREW_GRAPH_NAVIGATION_MODE!=disabled'), `${rel} missing CREW_GRAPH_NAVIGATION_MODE!=disabled gate`);
+    assert.ok(content.includes('command -v crew-graph'), `${rel} missing command -v crew-graph check`);
+    assert.ok(content.includes('crew-flashmob graph build'), `${rel} missing crew-flashmob graph build bootstrap command`);
+    assert.ok(content.includes('crew-graph build --json --owner cipherpunk --respect-owner'), `${rel} missing solo bootstrap command`);
+    assert.ok(
+      content.includes('GRAPH-ABSENT: no reachability/sink analysis (reason='),
+      `${rel} missing explicit GRAPH-ABSENT disclosure`
+    );
+  }
+});
+
+test('ensureRepoGraph auto-bootstraps solo & FlashMob-owned repos and emits explicit GRAPH-ABSENT when unavailable', () => {
+  const tmp = makeTempDir('cp-graph-bootstrap-');
+  const home = path.join(tmp, 'home');
+  const crewCfg = path.join(tmp, 'crew-cfg');
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(crewCfg, { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
+  fs.writeFileSync(path.join(repo, 'app.js'), "const crypto = require('crypto');\nconst c = crypto.createCipheriv('aes-256-ecb', k, null);\n");
+
+  const baseEnv = { HOME: home, USERPROFILE: home, CREW_CONFIG_DIR: crewCfg, PATH: '' };
+
+  try {
+    // 1. CREW_GRAPH_NAVIGATION_MODE=disabled -> explicit GRAPH-ABSENT (zero silent fallback)
+    const disabled = ensureRepoGraph({ env: { ...baseEnv, CREW_GRAPH_NAVIGATION_MODE: 'disabled' }, cwd: repo });
+    assert.equal(disabled.available, false);
+    assert.equal(disabled.graphStatus, 'absent');
+    assert.equal(disabled.warning, 'GRAPH-ABSENT: no reachability/sink analysis (reason=CREW_GRAPH_NAVIGATION_MODE=disabled)');
+
+    // 2. Binary absent -> explicit GRAPH-ABSENT
+    const noBin = ensureRepoGraph({ env: baseEnv, cwd: repo });
+    assert.equal(noBin.available, false);
+    assert.equal(noBin.graphStatus, 'absent');
+    assert.match(noBin.warning, /^GRAPH-ABSENT: no reachability\/sink analysis \(reason=/);
+
+    // 3. CRYPTO.md includes 1-line GRAPH-ABSENT when no graph is present, and 0 GRAPH-ABSENT lines when graph exists
+    const scanNoGraph = scanRepository(repo);
+    assert.match(scanNoGraph.cryptoMd, /GRAPH-ABSENT: no reachability\/sink analysis \(reason=/);
+
+    // 4. Solo mode with crew-graph binary present bootstraps missing .crew/graph.json
+    const binDir = path.join(home, '.local', 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeCg = path.join(binDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph');
+    fs.writeFileSync(fakeCg, '#!/bin/sh\necho "crew-graph 0.4.0"\n', { mode: 0o755 });
+
+    const soloCalls = [];
+    const soloBoot = ensureRepoGraph({
+      env: baseEnv,
+      cwd: repo,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.4.0\n', stderr: '' }),
+      spawnFn: (binPath, args, opts) => {
+        soloCalls.push({ binPath, args, opts });
+        return { status: 0, stdout: JSON.stringify({ ok: true, owner: PERSONA_OWNER, nodeCount: 4, edgeCount: 5 }), stderr: '' };
+      },
+    });
+    assert.equal(soloBoot.available, true);
+    assert.equal(soloBoot.rebuilt, true);
+    assert.equal(soloBoot.warning, null);
+    assert.equal(soloCalls.length, 1);
+    assert.ok(soloCalls[0].args.includes('--owner') && soloCalls[0].args.includes('cipherpunk') && soloCalls[0].args.includes('--respect-owner'));
+
+    // 5. FlashMob ownership ($CREW_CONFIG_DIR/graph-owner.json) bootstraps via `crew-flashmob graph build` instead of silently yielding
+    fs.writeFileSync(
+      path.join(crewCfg, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: FLASHMOB_OWNER, binary: 'crew-graph', storePath: '.crew/graph.json' }),
+      'utf8'
+    );
+    const fakeFm = path.join(binDir, process.platform === 'win32' ? 'crew-flashmob.exe' : 'crew-flashmob');
+    fs.writeFileSync(fakeFm, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+
+    const fmCalls = [];
+    const fmBoot = ensureRepoGraph({
+      env: baseEnv,
+      cwd: repo,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.4.0\n', stderr: '' }),
+      spawnFn: (binPath, args, opts) => {
+        fmCalls.push({ binPath, args, opts });
+        return { status: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+      },
+    });
+    assert.equal(fmBoot.available, true);
+    assert.equal(fmBoot.rebuilt, true);
+    assert.equal(fmBoot.ownedByFlashmob, true);
+    assert.equal(fmBoot.warning, null);
+    assert.equal(fmCalls.length, 1);
+    assert.equal(fmCalls[0].opts.shell, false);
+    assert.deepEqual(fmCalls[0].args.slice(0, 2), ['graph', 'build']);
+
+    // 6. When .crew/graph.json already exists and is current, ensureRepoGraph returns immediately with 0 rebuild & 0 GRAPH-ABSENT in CRYPTO.md
+    fs.mkdirSync(path.join(repo, '.crew'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.crew', 'graph.json'),
+      JSON.stringify({ schema: 'crew.code-graph.v1', owner: FLASHMOB_OWNER, generatorVersion: '0.4.0', nodes: [{ id: 'n1', file: 'app.js' }], edges: [] }),
+      'utf8'
+    );
+    let cleanSpawns = 0;
+    const cleanRes = ensureRepoGraph({
+      env: baseEnv,
+      cwd: repo,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.4.0\n', stderr: '' }),
+      spawnFn: () => {
+        cleanSpawns += 1;
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+    });
+    assert.equal(cleanRes.available, true);
+    assert.equal(cleanRes.rebuilt, false);
+    assert.equal(cleanRes.warning, null);
+    assert.equal(cleanSpawns, 0);
+
+    const scanWithGraph = scanRepository(repo);
+    assert.doesNotMatch(scanWithGraph.cryptoMd, /GRAPH-ABSENT/);
+    assert.equal(formatGraphAbsentLine('test-reason'), 'GRAPH-ABSENT: no reachability/sink analysis (reason=test-reason)');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('offline MIN_CREW_GRAPH_VERSION=0.4.0 version probe, --upgrade hint/plan, and --enclave hard-block', () => {
+  assert.equal(MIN_CREW_GRAPH_VERSION, '0.4.0');
+  assert.equal(TOOL_CATALOG['crew-graph'].minVersion, '0.4.0');
+  assert.equal(parseCrewGraphVersion('crew-graph 0.3.2'), '0.3.2');
+  assert.equal(parseCrewGraphVersion('crew-graph v0.4.1-beta.1'), '0.4.1-beta.1');
+  assert.equal(compareSemver('0.3.9', '0.4.0'), -1);
+  assert.equal(compareSemver('0.4.0', '0.4.0'), 0);
+  assert.equal(compareSemver('0.4.2', '0.4.0'), 1);
+  assert.equal(parseInstallToolsArgs(['--upgrade', '--dry-run', '--enclave']).upgrade, true);
+
+  const tmp = makeTempDir('cp-cg-ver-');
+  const home = path.join(tmp, 'home');
+  const crewCfg = path.join(tmp, 'crew-cfg');
+  const binDir = path.join(home, '.local', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(crewCfg, { recursive: true });
+
+  const fakeCg = path.join(binDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph');
+  fs.writeFileSync(fakeCg, '#!/bin/sh\necho "crew-graph 0.3.1"\n', { mode: 0o755 });
+  const env = { HOME: home, USERPROFILE: home, CREW_CONFIG_DIR: crewCfg, PATH: '' };
+
+  try {
+    // Offline version probe detects outdated < 0.4.0 without network
+    assert.equal(getCrewGraphVersion(fakeCg, { env, spawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.1\n', stderr: '' }) }), '0.3.1');
+
+    const checkSolo = runToolInstaller({
+      check: true,
+      tools: ['crew-graph'],
+      env,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.1\n', stderr: '' }),
+    });
+    const cgSolo = checkSolo.results[0];
+    assert.equal(cgSolo.installed, true);
+    assert.equal(cgSolo.version, '0.3.1');
+    assert.equal(cgSolo.minVersion, '0.4.0');
+    assert.equal(cgSolo.outdated, true);
+    assert.equal(cgSolo.upgradeHint, 'node scripts/install-tools.js --tools crew-graph --upgrade');
+    assert.match(cgSolo.action, /OUTDATED < v0\.4\.0/);
+
+    // --upgrade --dry-run plans cargo --force fallback + SHA-256 prebuilt
+    const dryUpgrade = runToolInstaller({
+      upgrade: true,
+      dryRun: true,
+      tools: ['crew-graph'],
+      env,
+      platform: 'darwin',
+      arch: 'arm64',
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.1\n', stderr: '' }),
+    });
+    assert.equal(dryUpgrade.results[0].dryRun, true);
+    assert.equal(dryUpgrade.results[0].upgrade, true);
+    assert.ok(dryUpgrade.results[0].command.includes('--force'));
+
+    // --upgrade --enclave hard-blocks network upgrade
+    const encUpgrade = runToolInstaller({
+      upgrade: true,
+      enclave: true,
+      tools: ['crew-graph'],
+      env,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.1\n', stderr: '' }),
+    });
+    assert.equal(encUpgrade.enclave, true);
+    assert.equal(encUpgrade.results[0].blockedByEnclave, true);
+    assert.match(encUpgrade.results[0].action, /upgrade blocked in --enclave mode/i);
+
+    // When crew-flashmob owns graph-owner.json, upgrade hint points to `crew-flashmob graph upgrade`
+    fs.writeFileSync(
+      path.join(crewCfg, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: FLASHMOB_OWNER }),
+      'utf8'
+    );
+    const checkFm = runToolInstaller({
+      check: true,
+      tools: ['crew-graph'],
+      env,
+      versionSpawnFn: () => ({ status: 0, stdout: 'crew-graph 0.3.1\n', stderr: '' }),
+    });
+    assert.equal(checkFm.results[0].outdated, true);
+    assert.equal(checkFm.results[0].upgradeHint, 'crew-flashmob graph upgrade');
+    assert.match(checkFm.results[0].action, /crew-flashmob graph upgrade/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

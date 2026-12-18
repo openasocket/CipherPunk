@@ -27,6 +27,9 @@ const {
   CREW_GRAPH_RELEASE_BASE,
   CREW_GRAPH_REPO_URL,
   FLASHMOB_OWNER,
+  MIN_CREW_GRAPH_VERSION,
+  compareSemver,
+  getCrewGraphVersion,
   parseSha256Sums,
   readGraphOwner,
   resolveCrewGraphReleaseAsset,
@@ -106,6 +109,7 @@ const TOOL_CATALOG = Object.freeze({
     kind: 'binary',
     category: 'graph',
     binaries: ['crew-graph'],
+    minVersion: MIN_CREW_GRAPH_VERSION,
     description: 'Standalone pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .crew/graph.json',
     homepage: CREW_GRAPH_REPO_URL,
     releaseBaseUrl: CREW_GRAPH_RELEASE_BASE,
@@ -311,6 +315,7 @@ function parseArgs(argv = []) {
   const opts = {
     check: false,
     dryRun: false,
+    upgrade: false,
     enclave: false,
     json: false,
     help: false,
@@ -320,6 +325,7 @@ function parseArgs(argv = []) {
     const arg = String(argv[i]);
     if (arg === '--check' || arg === '--list') opts.check = true;
     else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--upgrade') opts.upgrade = true;
     else if (arg === '--enclave') opts.enclave = true;
     else if (arg === '--json') opts.json = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
@@ -344,6 +350,7 @@ function runToolInstaller(options = {}) {
   const enclave = isEnclaveMode(options, env);
   const checkOnly = Boolean(options.check);
   const dryRun = Boolean(options.dryRun);
+  const upgrade = Boolean(options.upgrade);
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const explicitTools = Array.isArray(options.tools) && options.tools.length > 0;
@@ -386,6 +393,33 @@ function runToolInstaller(options = {}) {
     const releaseAsset = isCrewGraph ? resolveCrewGraphReleaseAsset(platform, arch) : null;
     const platformRecipes = spec.recipes[platform] || [];
     const availableRecipe = platformRecipes.find((r) => Boolean(findBinary(r.manager, env, platform))) || platformRecipes[0] || null;
+    const installedVersion = isCrewGraph && foundBin && !options.skipVersionProbe
+      ? getCrewGraphVersion(foundBin, { env, spawnFn: options.versionSpawnFn })
+      : null;
+    const minVersion = spec.minVersion || null;
+    const outdated = Boolean(
+      installedVersion && minVersion && compareSemver(installedVersion, minVersion) < 0
+    );
+    const upgradeHint = isCrewGraph
+      ? (graphOwner.ownedByFlashmob ? 'crew-flashmob graph upgrade' : 'node scripts/install-tools.js --tools crew-graph --upgrade')
+      : null;
+    const versionFields = isCrewGraph
+      ? {
+          version: installedVersion,
+          minVersion,
+          outdated,
+          ...(outdated && upgradeHint ? { upgradeHint } : {}),
+        }
+      : {};
+    const wantsUpgrade = Boolean(isCrewGraph && foundBin && upgrade);
+    const effectiveRecipeArgs = availableRecipe
+      ? (wantsUpgrade && availableRecipe.manager === 'cargo' && !availableRecipe.args.includes('--force')
+          ? [...availableRecipe.args.slice(0, -1), '--force', availableRecipe.args[availableRecipe.args.length - 1]]
+          : [...availableRecipe.args])
+      : null;
+    const outdatedSuffix = outdated
+      ? ` (v${installedVersion}, OUTDATED < v${minVersion}; run \`${upgradeHint}\`)`
+      : (installedVersion ? ` (v${installedVersion})` : '');
 
     // Option A ownership handoff: when CrewFlashMob owns the graph, do not fight over installing crew-graph
     if (isCrewGraph && graphOwner.ownedByFlashmob) {
@@ -396,10 +430,11 @@ function runToolInstaller(options = {}) {
           category: spec.category,
           installed: Boolean(foundBin),
           binary: foundBin,
+          ...versionFields,
           managedBy: FLASHMOB_OWNER,
           deferredToFlashmob: true,
           action: foundBin
-            ? `managed by ${FLASHMOB_OWNER} (${foundBin})`
+            ? `managed by ${FLASHMOB_OWNER} (${foundBin})${outdatedSuffix}`
             : `deferred to ${FLASHMOB_OWNER} (graph tooling owned via $CREW_CONFIG_DIR/graph-owner.json; run \`crew-flashmob graph build\` or pass \`--tools crew-graph\` to override)`,
         });
         continue;
@@ -413,33 +448,41 @@ function runToolInstaller(options = {}) {
         ...(spec.category ? { category: spec.category } : {}),
         installed: Boolean(foundBin),
         binary: foundBin,
-        action: foundBin ? `installed (${foundBin})` : 'not installed (optional)',
+        ...versionFields,
+        action: foundBin ? `installed (${foundBin})${outdatedSuffix}` : 'not installed (optional)',
       });
       continue;
     }
 
     if (enclave) {
+      const blocked = !foundBin || wantsUpgrade;
       results.push({
         id,
         kind: spec.kind,
+        ...(spec.category ? { category: spec.category } : {}),
         installed: Boolean(foundBin),
         binary: foundBin,
-        blockedByEnclave: !foundBin,
-        action: foundBin
-          ? `already installed (${foundBin})`
-          : 'blocked in --enclave mode (network package installs disabled; built-in CipherPunk engine remains operational)',
+        ...versionFields,
+        blockedByEnclave: blocked,
+        action: wantsUpgrade
+          ? `upgrade blocked in --enclave mode (network package upgrades disabled; installed ${foundBin}${outdatedSuffix})`
+          : foundBin
+            ? `already installed (${foundBin})${outdatedSuffix}`
+            : 'blocked in --enclave mode (network package installs disabled; built-in CipherPunk engine remains operational)',
       });
       continue;
     }
 
-    if (foundBin) {
+    if (foundBin && !wantsUpgrade) {
       results.push({
         id,
         kind: spec.kind,
+        ...(spec.category ? { category: spec.category } : {}),
         installed: true,
         binary: foundBin,
+        ...versionFields,
         ...(isCrewGraph && graphOwner.ownedByFlashmob ? { managedBy: FLASHMOB_OWNER } : {}),
-        action: `already installed (${foundBin})`,
+        action: `already installed (${foundBin})${outdatedSuffix}`,
       });
       continue;
     }
@@ -455,19 +498,22 @@ function runToolInstaller(options = {}) {
     }
 
     if (dryRun) {
-      const cargoCmd = availableRecipe ? [availableRecipe.manager, ...availableRecipe.args] : null;
+      const cargoCmd = availableRecipe ? [availableRecipe.manager, ...effectiveRecipeArgs] : null;
       results.push({
         id,
         kind: spec.kind,
         ...(spec.category ? { category: spec.category } : {}),
-        installed: false,
+        installed: Boolean(foundBin),
+        ...(foundBin ? { binary: foundBin } : {}),
+        ...versionFields,
         dryRun: true,
+        ...(wantsUpgrade ? { upgrade: true } : {}),
         ...(isCrewGraph && graphOwner.ownedByFlashmob ? { managedBy: FLASHMOB_OWNER } : {}),
         ...(releaseAsset ? { prebuiltRelease: releaseAsset } : {}),
         ...(cargoCmd ? { command: cargoCmd } : {}),
         action: releaseAsset
-          ? `would download SHA-256 verified ${releaseAsset.archiveUrl} (fallback: ${cargoCmd ? cargoCmd.join(' ') : 'none'})`
-          : `would execute: ${availableRecipe.manager} ${availableRecipe.args.join(' ')}`,
+          ? `would ${wantsUpgrade ? 'upgrade via' : 'download'} SHA-256 verified ${releaseAsset.archiveUrl} (fallback: ${cargoCmd ? cargoCmd.join(' ') : 'none'})`
+          : `would execute: ${availableRecipe.manager} ${effectiveRecipeArgs.join(' ')}`,
       });
       continue;
     }
@@ -484,7 +530,8 @@ function runToolInstaller(options = {}) {
           binary: prebuilt.binary,
           method: prebuilt.method,
           sha256: prebuilt.sha256,
-          action: `installed SHA-256 verified prebuilt binary (${prebuilt.binary})`,
+          ...(wantsUpgrade ? { upgraded: true } : {}),
+          action: `${wantsUpgrade ? 'upgraded' : 'installed'} SHA-256 verified prebuilt binary (${prebuilt.binary})`,
         });
         continue;
       }
@@ -493,7 +540,7 @@ function runToolInstaller(options = {}) {
           id,
           kind: spec.kind,
           category: spec.category,
-          installed: false,
+          installed: Boolean(foundBin),
           checksumFailed: true,
           action: prebuilt.reason,
         });
@@ -505,7 +552,7 @@ function runToolInstaller(options = {}) {
       results.push({
         id,
         kind: spec.kind,
-        installed: false,
+        installed: Boolean(foundBin),
         action: `no package manager recipe for ${platform}`,
       });
       continue;
@@ -516,14 +563,14 @@ function runToolInstaller(options = {}) {
       results.push({
         id,
         kind: spec.kind,
-        installed: false,
+        installed: Boolean(foundBin),
         action: `package manager "${availableRecipe.manager}" not found on PATH`,
       });
       continue;
     }
 
     const execFn = typeof options.spawnFn === 'function' ? options.spawnFn : spawnSync;
-    const execRes = execFn(mgrBin, availableRecipe.args, {
+    const execRes = execFn(mgrBin, effectiveRecipeArgs, {
       env: scrubEnv(env),
       encoding: 'utf8',
       shell: false,
@@ -533,9 +580,12 @@ function runToolInstaller(options = {}) {
     results.push({
       id,
       kind: spec.kind,
-      installed: execRes.status === 0,
-      command: [availableRecipe.manager, ...availableRecipe.args],
-      action: execRes.status === 0 ? 'installed' : `install failed (exit ${execRes.status})`,
+      installed: execRes.status === 0 || Boolean(foundBin),
+      ...(wantsUpgrade && execRes.status === 0 ? { upgraded: true } : {}),
+      command: [availableRecipe.manager, ...effectiveRecipeArgs],
+      action: execRes.status === 0
+        ? (wantsUpgrade ? 'upgraded' : 'installed')
+        : `${wantsUpgrade ? 'upgrade' : 'install'} failed (exit ${execRes.status})`,
     });
   }
 
@@ -562,7 +612,7 @@ if (require.main === module) {
     process.exit(1);
   }
   if (opts.help) {
-    process.stdout.write('Usage: node scripts/install-tools.js [--check] [--dry-run] [--enclave] [--tools csv] [--json]\n');
+    process.stdout.write('Usage: node scripts/install-tools.js [--check] [--dry-run] [--upgrade] [--enclave] [--tools csv] [--json]\n');
     process.exit(0);
   }
   let report;

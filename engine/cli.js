@@ -33,7 +33,13 @@ const {
   fitHandoffBriefBudget,
 } = require('./handoffs');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
-const { findCrewGraphBinary, getGraphOwnership } = require('../lib/graph-owner');
+const {
+  MIN_CREW_GRAPH_VERSION,
+  compareSemver,
+  findCrewGraphBinary,
+  getCrewGraphVersion,
+  getGraphOwnership,
+} = require('../lib/graph-owner');
 const {
   parseIntervalHours,
   updateAutoUpdateConfig,
@@ -294,11 +300,16 @@ function runDoctor(options = {}) {
   const catalogLoaded = loadCatalog(options);
   const runtimes = probeRuntimeReadiness(target, catalogLoaded.data);
   const ensemble = detectCrewEnsemble('cipherpunk', target, env);
+  const crewGraphBin = findCrewGraphBinary(env);
+  const crewGraphVersion = crewGraphBin.found ? getCrewGraphVersion(crewGraphBin.path, { env }) : null;
+  const crewGraphOutdated = Boolean(
+    crewGraphVersion && compareSemver(crewGraphVersion, MIN_CREW_GRAPH_VERSION) < 0
+  );
   const optionalAccelerators = {
     opensslCli: probeOptionalBinary('openssl', env),
     cbomkit: probeOptionalBinary('cbomkit', env) || probeOptionalBinary('cbomkit-theia', env),
     testssl: probeOptionalBinary('testssl', env) || probeOptionalBinary('testssl.sh', env),
-    crewGraph: findCrewGraphBinary(env).found,
+    crewGraph: crewGraphBin.found,
     rustygraphify: probeOptionalBinary('rustygraphify', env),
   };
 
@@ -312,6 +323,9 @@ function runDoctor(options = {}) {
       storePath: own.repoGraph.path,
       present: own.repoGraph.present,
       schema: own.repoGraph.schema,
+      bootstrapCommand: own.bootstrapCommand,
+      ...(crewGraphVersion ? { version: crewGraphVersion, minVersion: MIN_CREW_GRAPH_VERSION, outdated: crewGraphOutdated } : {}),
+      ...(crewGraphOutdated ? { upgradeCommand: own.upgradeCommand } : {}),
       ...(own.ownedByFlashmob
         ? { delegateCommand: own.delegateCommand }
         : { soloBuildCommand: own.soloBuildCommand }),

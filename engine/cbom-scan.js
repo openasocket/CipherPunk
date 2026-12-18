@@ -27,6 +27,7 @@ const {
   readRegularFileBounded,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
+const { formatGraphAbsentLine } = require('../lib/graph-owner');
 
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
 const MAX_SCAN_FILES = 5000;
@@ -1260,6 +1261,9 @@ function buildCryptoMarkdown(report) {
     `- **Classical Implementation Bugs (\`CP-CLS-*\`):** ${report.counts.classical}`,
     `- **PQC Readiness Findings (\`CP-PQC-*\`):** ${report.counts.pqc}`,
     `- **Mosca HNDL Risk (\`X + Y > Z\`):** \`${report.mosca.riskLevel.toUpperCase()}\` (X=${report.mosca.X_retentionYears}y [${report.mosca.X_source}], Y=${report.mosca.Y_migrationYears}y, Z_CNSA2=${report.mosca.Z_cnsa2YearsRemaining}y, Z_NIST=${report.mosca.Z_nistIr8547YearsRemaining}y)`,
+    ...(!report.reachabilitySource || report.reachabilitySource === 'builtin-full-scan' || report.reachabilitySource === 'none'
+      ? [`- **Coverage / Not Checked:** ${formatGraphAbsentLine(report.graphAbsentReason || 'graph-missing')}`]
+      : []),
     '',
     '## Runtime & Container PQC Readiness Matrix',
     '',
@@ -1574,6 +1578,15 @@ function scanRepository(targetDir, options = {}) {
     mosca,
     runtimes,
     exceptions,
+    reachabilitySource: siblingCtx.reachabilitySource,
+    ...(siblingCtx.reachabilitySource === 'builtin-full-scan' || siblingCtx.reachabilitySource === 'none'
+      ? {
+          graphAbsentReason:
+            String((process.env && process.env.CREW_GRAPH_NAVIGATION_MODE) || '').trim().toLowerCase() === 'disabled'
+              ? 'CREW_GRAPH_NAVIGATION_MODE=disabled'
+              : 'graph-missing',
+        }
+      : {}),
     siblingsDetected: siblingCtx.siblingsDetected,
     handoffs,
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
