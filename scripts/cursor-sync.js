@@ -87,7 +87,7 @@ function mergeCursorHooksJson(existing, pluginId, pluginDir) {
   return base;
 }
 
-function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = process.env, home, dryRun = false, syncItems = [] }) {
+function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = process.env, home, dryRun = false, noHooks = false, syncItems = [] }) {
   const resolvedHome = home || (env && (env.HOME || env.USERPROFILE)) || os.homedir();
   const cursorRoot = resolveCursorRoot(resolvedHome, env);
   const binPath = findCursorBinary(env);
@@ -107,7 +107,9 @@ function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = pr
       detected: true,
       binary: binPath || cursorRoot,
       status: 'would-sync',
-      action: `would sync plugin, rules, skills, agents & hooks -> v${version}`,
+      action: noHooks
+        ? `would sync plugin, rules & skills (hooks skipped: managed/no-hooks) -> v${version}`
+        : `would sync plugin, rules, skills, agents & hooks -> v${version}`,
     };
   }
 
@@ -156,11 +158,13 @@ function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = pr
     }
   }
 
-  const hooksFile = path.join(cursorRoot, 'hooks.json');
-  const hooksStat = assertNotSymlinkIfExists(hooksFile, 'Cursor hooks.json');
-  const existingHooks = hooksStat ? readJsonObjectBounded(hooksFile, MAX_SYNC_FILE_BYTES, 'Cursor hooks.json', cursorRoot) : {};
-  const mergedHooks = mergeCursorHooksJson(existingHooks, pluginId, pluginDest);
-  writeAtomicNoFollow(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', 'Cursor hooks.json', 0o600, cursorRoot);
+  if (!noHooks) {
+    const hooksFile = path.join(cursorRoot, 'hooks.json');
+    const hooksStat = assertNotSymlinkIfExists(hooksFile, 'Cursor hooks.json');
+    const existingHooks = hooksStat ? readJsonObjectBounded(hooksFile, MAX_SYNC_FILE_BYTES, 'Cursor hooks.json', cursorRoot) : {};
+    const mergedHooks = mergeCursorHooksJson(existingHooks, pluginId, pluginDest);
+    writeAtomicNoFollow(hooksFile, JSON.stringify(mergedHooks, null, 2) + '\n', 'Cursor hooks.json', 0o600, cursorRoot);
+  }
 
   return {
     harness: 'Cursor',
@@ -168,7 +172,9 @@ function syncCursorHarness({ rootDir, pluginId = 'cipherpunk', version, env = pr
     detected: true,
     binary: binPath || cursorRoot,
     status: 'synced',
-    action: `synced plugin, rules, skills & hooks -> v${version}`,
+    action: noHooks
+      ? `synced plugin, rules & skills (hooks skipped: managed/no-hooks) -> v${version}`
+      : `synced plugin, rules, skills & hooks -> v${version}`,
   };
 }
 

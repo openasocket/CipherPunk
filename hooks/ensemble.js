@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
   getHomeDir,
   isPlainObject,
   readRegularFileBounded,
@@ -383,6 +384,17 @@ function loadRegisteredPersonas(env = process.env) {
   return peers;
 }
 
+function resolveClaudePluginRoots(env = process.env, home = null) {
+  const safeEnv = env || process.env;
+  const resolvedHome = home || getHomeDir(safeEnv);
+  const defaultClaudeRoot = path.join(resolvedHome, '.claude');
+  const rawExplicit = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' ? safeEnv.CLAUDE_CONFIG_DIR.trim() : '';
+  const claudeRoot = rawExplicit ? path.resolve(rawExplicit) : defaultClaudeRoot;
+  return path.resolve(claudeRoot) !== path.resolve(defaultClaudeRoot)
+    ? [claudeRoot, defaultClaudeRoot]
+    : [claudeRoot];
+}
+
 function scanInstalledHarnessPeers(env = process.env) {
   const safeEnv = env || process.env;
   const home = getHomeDir(safeEnv);
@@ -393,20 +405,40 @@ function scanInstalledHarnessPeers(env = process.env) {
   const detectedHarnesses = new Set();
   const discoveredIds = new Set();
 
-  const harnessProbes = [
-    { id: 'claude', dir: path.join(safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'plugins', 'marketplaces') },
+  // Claude Code 2.1.356+: resolve CLAUDE_CONFIG_DIR first with safe read-only fallback to ~/.claude
+  const claudeRoots = resolveClaudePluginRoots(safeEnv, home);
+  const harnessProbes = [];
+  for (const cRoot of claudeRoots) {
+    const resolvedHome = path.resolve(home);
+    const resolvedRoot = path.resolve(cRoot);
+    const stopDir =
+      resolvedRoot === resolvedHome || resolvedRoot.startsWith(`${resolvedHome}${path.sep}`)
+        ? resolvedHome
+        : path.dirname(resolvedRoot);
+    harnessProbes.push(
+      { id: 'claude', dir: path.join(cRoot, 'plugins', 'marketplaces'), stopDir },
+      { id: 'claude', dir: path.join(cRoot, 'plugins', 'cache'), stopDir }
+    );
+  }
+  harnessProbes.push(
     { id: 'codex', dir: path.join(safeEnv.CODEX_HOME || path.join(home, '.codex'), 'plugins', 'cache') },
     { id: 'grok', dir: path.join(home, '.grok', 'installed-plugins') },
     { id: 'antigravity', dir: path.join(home, '.gemini', 'config', 'plugins') },
     { id: 'gemini', dir: path.join(home, '.gemini', 'extensions') },
     { id: 'pi', dir: path.join(home, '.pi', 'agent', 'extensions') },
     { id: 'opencode', dir: path.join(xdgConfig, 'opencode', 'plugins') },
-    { id: 'cursor', dir: path.join(safeEnv.CURSOR_CONFIG_DIR || path.join(home, '.cursor'), 'plugins') },
-  ];
+    { id: 'cursor', dir: path.join(safeEnv.CURSOR_CONFIG_DIR || path.join(home, '.cursor'), 'plugins') }
+  );
 
   for (const probe of harnessProbes) {
     try {
-      if (!fs.existsSync(probe.dir)) continue;
+      if (probe.stopDir) {
+        assertNoAncestorSymlinks(probe.dir, `${probe.id} plugins dir`, probe.stopDir);
+        const st = assertNotSymlinkIfExists(probe.dir, `${probe.id} plugins dir`);
+        if (!st || !st.isDirectory()) continue;
+      } else {
+        if (!fs.existsSync(probe.dir)) continue;
+      }
       detectedHarnesses.add(probe.id);
       const entries = fs.readdirSync(probe.dir);
       for (const name of entries) {
@@ -415,7 +447,7 @@ function scanInstalledHarnessPeers(env = process.env) {
           discoveredIds.add(clean);
         }
       }
-    } catch { /* ignore unreadable harness dir */ }
+    } catch { /* fail-closed: ignore unreadable or symlinked harness dir */ }
   }
 
   return { detectedHarnesses: [...detectedHarnesses].sort(asciiCompare), discoveredIds };
@@ -542,6 +574,8 @@ module.exports = {
   clampPipelinePriority,
   validatePersonaDescriptor,
   loadRegisteredPersonas,
+  resolveClaudePluginRoots,
+  scanInstalledHarnessPeers,
   getDynamicPeerStoreFiles,
   detectCrewEnsemble,
   shouldDeferSessionStart,
