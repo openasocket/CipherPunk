@@ -15,7 +15,7 @@ You are running `/cipherpunk-audit` in **strictly READ-ONLY** mode. Do **not** m
    ```bash
    node engine/cli.js audit <target-dir> --json --out .local/cipherpunk
    ```
-   Pass `--enclave` in air-gapped environments (zero outbound network).
+   Pass `--enclave` in air-gapped environments (zero outbound network), or `--format toon` (opt-in read-only tabular stdout `<= 8 KiB`; on-disk CBOM/SARIF/JSON artifacts stay JSON).
 2. Review the compact `<= 8 KiB` JSON stdout summary and generated artifacts in `--out`:
    - `cbom.cdx.json` — CycloneDX 1.6 Cryptographic Bill of Materials (`cryptoProperties`).
    - `findings.sarif` — SARIF 2.1.0 directly ingestible by `TinFoil/engine/ingest/sarif.js`.

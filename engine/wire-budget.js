@@ -12,6 +12,13 @@ const {
   assertNotSymlinkIfExists,
   readRegularFileBounded,
 } = require('../lib/fs-safe');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  ToonFormatError,
+  capToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormatFlags,
+} = require('./toon-format');
 
 const LIMITS = Object.freeze({
   browserCookieBytes: 4096,
@@ -503,7 +510,7 @@ function simulateWireBudget(targetDir = null, options = {}) {
     targetDir: targetDir ? path.resolve(targetDir) : null,
   });
 
-  return fitWireBudgetOutput({
+  const payload = {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'wire-budget',
@@ -515,7 +522,69 @@ function simulateWireBudget(targetDir = null, options = {}) {
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
     ...(wireStats.timeoutHit || wireStats.maxTotalBytesHit || wireStats.maxFilesHit || wireStats.maxColumnsHit ? { truncated: true } : {}),
     summary: wireSummary,
+  };
+  return options.skipJsonBudget ? payload : fitWireBudgetOutput(payload);
+}
+
+function runWireBudgetCli(argv = process.argv.slice(2), env = process.env) {
+  const opts = {
+    target: '.',
+    algorithms: null,
+    enclave: false,
+    standalone: false,
+    timeoutMs: null,
+    json: false,
+    toon: false,
+    format: null,
+  };
+  const positionals = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = String(argv[i]);
+    if (tok === '--json') opts.json = true;
+    else if (tok === '--toon') opts.toon = true;
+    else if (tok === '--format' || tok.startsWith('--format=')) {
+      const rawFmt = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : (i + 1 < argv.length ? argv[++i] : '');
+      const parsedFmt = parseOutputFormatFlag(rawFmt);
+      if (opts.format !== null && opts.format !== parsedFmt) {
+        throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', `Conflicting --format values: '${opts.format}' vs '${parsedFmt}'`);
+      }
+      opts.format = parsedFmt;
+    } else if (tok === '--enclave') opts.enclave = true;
+    else if (tok === '--standalone') opts.standalone = true;
+    else if (tok === '--algorithms' || tok.startsWith('--algorithms=')) {
+      const val = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i];
+      opts.algorithms = String(val || '').split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) {
+      opts.timeoutMs = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    } else if (!tok.startsWith('-')) positionals.push(tok);
+    else throw new Error(`Unknown option for wire-budget: ${tok}`);
+  }
+  if (positionals.length > 0) opts.target = positionals[0];
+  const outputFormat = resolveOutputFormatFlags({ json: opts.json, toon: opts.toon, format: opts.format });
+  const isToon = outputFormat === 'toon';
+  const payload = simulateWireBudget(opts.target, {
+    algorithms: opts.algorithms,
+    enclave: opts.enclave,
+    standalone: opts.standalone,
+    skipJsonBudget: isToon,
+    env,
+    ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
   });
+  const text = isToon
+    ? capToonPayload(payload, MAX_TOON_OUTPUT_BYTES - 1)
+    : JSON.stringify(payload);
+  return { exitCode: 0, text, payload };
+}
+
+if (require.main === module) {
+  try {
+    const res = runWireBudgetCli(process.argv.slice(2), process.env);
+    process.stdout.write(res.text + '\n');
+    process.exit(res.exitCode);
+  } catch (err) {
+    process.stderr.write(`Error [${(err && err.code) || 'CLI_ERROR'}]: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
 }
 
 module.exports = {
@@ -527,4 +596,5 @@ module.exports = {
   scanDbColumnsInRepo,
   fitWireBudgetOutput,
   simulateWireBudget,
+  runWireBudgetCli,
 };

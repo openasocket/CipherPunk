@@ -15,7 +15,7 @@ Build a deterministic, rollback-safe 4-wave migration plan grounded in CBOM + wi
    ```bash
    node engine/cli.js plan <target-dir> --json --out .local/cipherpunk
    ```
-   Pass `--standalone` to force solo CipherPunk ownership across all waves regardless of installed peers.
+   Pass `--standalone` to force solo CipherPunk ownership across all waves regardless of installed peers, or `--format toon` for denser `<= 8 KiB` tabular stdout (on-disk JSON artifacts stay JSON).
 2. Optional multi-persona swarm coordination: when **CrewFlashMob** is installed, add `--emit-flashmob`:
    ```bash
    node engine/cli.js plan <target-dir> --emit-flashmob --host antigravity --out .local/cipherpunk --json

@@ -22,6 +22,13 @@ const {
   assertNotSymlinkIfExists,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  ToonFormatError,
+  capToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormatFlags,
+} = require('./toon-format');
 
 const VALID_FLASHMOB_HOSTS = new Set([
   'antigravity',
@@ -305,6 +312,7 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
       enclave: options.enclave,
       standalone: options.standalone,
       installedPeers: options.installedPeers,
+      skipJsonBudget: Boolean(options.skipJsonBudget),
       env: options.env,
       maxDurationMs: remainingMs,
       ...(options.maxFiles ? { maxFiles: options.maxFiles } : {}),
@@ -399,26 +407,103 @@ function generateMigrationPlan(targetDir = '.', options = {}) {
     artifacts,
   };
 
-  if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && result.flashmob) {
-    result.flashmob = {
-      name: flashmob.name,
-      host: flashmob.host,
-      lanes: flashmob.slices.map((s) => s.lane || (s.persona && s.persona.id) || s.id),
-      sliceCount: flashmob.slices.length,
-    };
-    result.truncated = true;
-  }
-  if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && Array.isArray(result.handoffs)) {
-    result.handoffs = result.handoffs.map(({ target, installed, mustFix, shouldFix }) => ({
-      target,
-      installed,
-      mustFix,
-      shouldFix,
-    }));
-    result.truncated = true;
+  if (!options.skipJsonBudget) {
+    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && result.flashmob) {
+      result.flashmob = {
+        name: flashmob.name,
+        host: flashmob.host,
+        lanes: flashmob.slices.map((s) => s.lane || (s.persona && s.persona.id) || s.id),
+        sliceCount: flashmob.slices.length,
+      };
+      result.truncated = true;
+    }
+    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 8192 && Array.isArray(result.handoffs)) {
+      result.handoffs = result.handoffs.map(({ target, installed, mustFix, shouldFix }) => ({
+        target,
+        installed,
+        mustFix,
+        shouldFix,
+      }));
+      result.truncated = true;
+    }
   }
 
   return result;
+}
+
+function runMigrationPlannerCli(argv = process.argv.slice(2), env = process.env) {
+  const opts = {
+    target: '.',
+    outDir: null,
+    enclave: false,
+    standalone: false,
+    emitFlashmob: false,
+    host: 'antigravity',
+    retentionYears: null,
+    reportVerbosity: null,
+    minSeverity: null,
+    timeoutMs: null,
+    json: false,
+    toon: false,
+    format: null,
+  };
+  const positionals = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = String(argv[i]);
+    if (tok === '--json') opts.json = true;
+    else if (tok === '--toon') opts.toon = true;
+    else if (tok === '--format' || tok.startsWith('--format=')) {
+      const rawFmt = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : (i + 1 < argv.length ? argv[++i] : '');
+      const parsedFmt = parseOutputFormatFlag(rawFmt);
+      if (opts.format !== null && opts.format !== parsedFmt) {
+        throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', `Conflicting --format values: '${opts.format}' vs '${parsedFmt}'`);
+      }
+      opts.format = parsedFmt;
+    } else if (tok === '--enclave') opts.enclave = true;
+    else if (tok === '--standalone') opts.standalone = true;
+    else if (tok === '--emit-flashmob') opts.emitFlashmob = true;
+    else if (tok === '--host' || tok.startsWith('--host=')) opts.host = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i];
+    else if (tok === '--out' || tok.startsWith('--out=')) opts.outDir = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i];
+    else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) opts.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    else if (tok === '--verbosity' || tok.startsWith('--verbosity=') || tok === '--report-verbosity' || tok.startsWith('--report-verbosity=')) {
+      opts.reportVerbosity = normalizeReportVerbosity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    } else if (tok === '--min-severity' || tok.startsWith('--min-severity=')) {
+      opts.minSeverity = normalizeMinSeverity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    } else if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) opts.timeoutMs = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    else if (!tok.startsWith('-')) positionals.push(tok);
+    else throw new Error(`Unknown option for migration-planner: ${tok}`);
+  }
+  if (positionals.length > 0) opts.target = positionals[0];
+  const outputFormat = resolveOutputFormatFlags({ json: opts.json, toon: opts.toon, format: opts.format });
+  const isToon = outputFormat === 'toon';
+  const payload = generateMigrationPlan(opts.target, {
+    outDir: opts.outDir,
+    enclave: opts.enclave,
+    standalone: opts.standalone,
+    emitFlashmob: opts.emitFlashmob,
+    host: opts.host,
+    retentionYears: opts.retentionYears,
+    reportVerbosity: opts.reportVerbosity,
+    minSeverity: opts.minSeverity,
+    skipJsonBudget: isToon,
+    env,
+    ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
+  });
+  const text = isToon
+    ? capToonPayload(payload, MAX_TOON_OUTPUT_BYTES - 1)
+    : JSON.stringify(payload);
+  return { exitCode: 0, text, payload };
+}
+
+if (require.main === module) {
+  try {
+    const res = runMigrationPlannerCli(process.argv.slice(2), process.env);
+    process.stdout.write(res.text + '\n');
+    process.exit(res.exitCode);
+  } catch (err) {
+    process.stderr.write(`Error [${(err && err.code) || 'CLI_ERROR'}]: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
 }
 
 module.exports = {
@@ -427,4 +512,5 @@ module.exports = {
   buildMigrationWaves,
   buildFlashmobRequest,
   generateMigrationPlan,
+  runMigrationPlannerCli,
 };

@@ -28,6 +28,13 @@ const {
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { formatGraphAbsentLine } = require('../lib/graph-owner');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  ToonFormatError,
+  capToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormatFlags,
+} = require('./toon-format');
 
 const MAX_SCAN_FILE_BYTES = 512 * 1024;
 const MAX_SCAN_FILES = 5000;
@@ -1638,7 +1645,24 @@ function scanRepository(targetDir, options = {}) {
     artifacts.handoffsMd = handoffsMdPath;
   }
 
-  const compactSummary = fitCompactSummaryBudget({
+  const toSummaryFinding = (f) => ({
+    ruleId: f.ruleId,
+    severity: f.severity,
+    priorityTier: f.priorityTier,
+    wave: f.wave,
+    file: f.file,
+    line: f.line,
+    algorithm: f.algorithm,
+    hndlExposed: f.hndlExposed,
+    reachable: f.reachable,
+    isBridge: f.isBridge,
+  });
+
+  const scanLimitsHit = Boolean(
+    scanStats.timeoutHit || scanStats.maxTotalBytesHit || scanStats.maxFilesHit || scanStats.maxFindingsHit
+  );
+
+  const summaryBase = {
     persona: 'cipherpunk',
     wireEnvelope: '[CIPHERPUNK-CRYPTO]',
     mode: 'audit',
@@ -1663,22 +1687,23 @@ function scanRepository(targetDir, options = {}) {
     siblingsDetected: siblingCtx.siblingsDetected,
     handoffs: handoffResult.compactHandoffs,
     ...(handoffs.flashmob ? { flashmob: handoffs.flashmob } : {}),
-    topFindings: reportedFindings.slice(0, 20).map((f) => ({
-      ruleId: f.ruleId,
-      severity: f.severity,
-      priorityTier: f.priorityTier,
-      wave: f.wave,
-      file: f.file,
-      line: f.line,
-      algorithm: f.algorithm,
-      hndlExposed: f.hndlExposed,
-      reachable: f.reachable,
-      isBridge: f.isBridge,
-    })),
     ...(limitsHit.length > 0 ? { limitsHit } : {}),
     artifacts,
-    truncated: reportedFindings.length > 20 || scanStats.timeoutHit || scanStats.maxTotalBytesHit || scanStats.maxFilesHit || scanStats.maxFindingsHit,
+  };
+
+  const compactSummary = fitCompactSummaryBudget({
+    ...summaryBase,
+    topFindings: reportedFindings.slice(0, 20).map(toSummaryFinding),
+    truncated: reportedFindings.length > 20 || scanLimitsHit,
   });
+
+  const summary = options.skipJsonBudget
+    ? {
+        ...summaryBase,
+        topFindings: reportedFindings.map(toSummaryFinding),
+        truncated: scanLimitsHit,
+      }
+    : compactSummary;
 
   let ledgerWritten = null;
   if (options.writeStore) {
@@ -1692,7 +1717,7 @@ function scanRepository(targetDir, options = {}) {
   }
 
   return {
-    summary: compactSummary,
+    summary,
     findings: reportedFindings,
     cbom,
     sarif,
@@ -1707,6 +1732,78 @@ function scanRepository(targetDir, options = {}) {
   };
 }
 
+function runCbomScanCli(argv = process.argv.slice(2), env = process.env) {
+  const opts = {
+    target: '.',
+    outDir: null,
+    enclave: false,
+    writeStore: false,
+    standalone: false,
+    retentionYears: null,
+    reportVerbosity: null,
+    minSeverity: null,
+    timeoutMs: null,
+    json: false,
+    toon: false,
+    format: null,
+  };
+  const positionals = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = String(argv[i]);
+    if (tok === '--json') opts.json = true;
+    else if (tok === '--toon') opts.toon = true;
+    else if (tok === '--format' || tok.startsWith('--format=')) {
+      const rawFmt = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : (i + 1 < argv.length ? argv[++i] : '');
+      const parsedFmt = parseOutputFormatFlag(rawFmt);
+      if (opts.format !== null && opts.format !== parsedFmt) {
+        throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', `Conflicting --format values: '${opts.format}' vs '${parsedFmt}'`);
+      }
+      opts.format = parsedFmt;
+    } else if (tok === '--enclave') opts.enclave = true;
+    else if (tok === '--write-store') opts.writeStore = true;
+    else if (tok === '--standalone') opts.standalone = true;
+    else if (tok === '--out' || tok.startsWith('--out=')) opts.outDir = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i];
+    else if (tok === '--retention-years' || tok.startsWith('--retention-years=')) opts.retentionYears = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    else if (tok === '--verbosity' || tok.startsWith('--verbosity=') || tok === '--report-verbosity' || tok.startsWith('--report-verbosity=')) {
+      opts.reportVerbosity = normalizeReportVerbosity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    } else if (tok === '--min-severity' || tok.startsWith('--min-severity=')) {
+      opts.minSeverity = normalizeMinSeverity(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    } else if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) opts.timeoutMs = Number(tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : argv[++i]);
+    else if (!tok.startsWith('-')) positionals.push(tok);
+    else throw new Error(`Unknown option for cbom-scan: ${tok}`);
+  }
+  if (positionals.length > 0) opts.target = positionals[0];
+  const outputFormat = resolveOutputFormatFlags({ json: opts.json, toon: opts.toon, format: opts.format });
+  const isToon = outputFormat === 'toon';
+  const res = scanRepository(opts.target, {
+    outDir: opts.outDir,
+    enclave: opts.enclave,
+    writeStore: opts.writeStore,
+    standalone: opts.standalone,
+    retentionYears: opts.retentionYears,
+    reportVerbosity: opts.reportVerbosity,
+    minSeverity: opts.minSeverity,
+    skipJsonBudget: isToon,
+    env,
+    ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
+  });
+  const text = isToon
+    ? capToonPayload(res.summary, MAX_TOON_OUTPUT_BYTES - 1)
+    : JSON.stringify(res.summary);
+  return { exitCode: 0, text, payload: res.summary };
+}
+
+if (require.main === module) {
+  try {
+    const res = runCbomScanCli(process.argv.slice(2), process.env);
+    process.stdout.write(res.text + '\n');
+    process.exit(res.exitCode);
+  } catch (err) {
+    process.stderr.write(`Error [${(err && err.code) || 'CLI_ERROR'}]: ${err && err.message ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+}
+
 module.exports = {
   RULE_CATALOG,
   stripQuotedStrings,
@@ -1719,4 +1816,5 @@ module.exports = {
   computeMoscaScore,
   probeRuntimeReadiness,
   fitCompactSummaryBudget,
+  runCbomScanCli,
 };

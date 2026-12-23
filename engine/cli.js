@@ -54,6 +54,13 @@ const {
   resolveCrewConfigDir,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  ToonFormatError,
+  capToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormatFlags,
+} = require('./toon-format');
 
 const MAX_STDOUT_JSON_BYTES = 8192;
 
@@ -79,6 +86,8 @@ function formatHelp() {
     '',
     'Options:',
     '  --json                  Emit compact <= 8 KiB machine-readable JSON to stdout',
+    '  --format <json|toon>    Output format for stdout receipt (json or compact tabular toon <= 8 KiB)',
+    '  --toon                  Shorthand for --format toon (encode-only tabular stdout <= 8 KiB)',
     '  --enclave               Air-gapped mode (hard-blocks outbound network probes and auto-updates)',
     '  --out <dir|file>        Output directory for artifacts (or file path for attest)',
     '  --write-store           (audit) Atomically write strictly censored .cipherpunk.json ledger',
@@ -117,6 +126,9 @@ function parseArgs(argv) {
     subcommand: null,
     target: '.',
     json: false,
+    toon: false,
+    format: null,
+    outputFormat: 'default',
     enclave: false,
     writeStore: false,
     standalone: false,
@@ -156,7 +168,15 @@ function parseArgs(argv) {
     const tok = String(args[i]);
     if (tok === '--help' || tok === '-h') out.help = true;
     else if (tok === '--json') out.json = true;
-    else if (tok === '--enclave') out.enclave = true;
+    else if (tok === '--toon') out.toon = true;
+    else if (tok === '--format' || tok.startsWith('--format=')) {
+      const rawFmt = tok.includes('=') ? tok.slice(tok.indexOf('=') + 1) : (i + 1 < args.length ? args[++i] : '');
+      const parsedFmt = parseOutputFormatFlag(rawFmt);
+      if (out.format !== null && out.format !== parsedFmt) {
+        throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', `Conflicting --format values: '${out.format}' vs '${parsedFmt}'`);
+      }
+      out.format = parsedFmt;
+    } else if (tok === '--enclave') out.enclave = true;
     else if (tok === '--write-store') out.writeStore = true;
     else if (tok === '--standalone') out.standalone = true;
     else if (tok === '--emit-flashmob') out.emitFlashmob = true;
@@ -225,6 +245,7 @@ function parseArgs(argv) {
     out.target = positionals[1];
   }
 
+  out.outputFormat = resolveOutputFormatFlags({ json: out.json, toon: out.toon, format: out.format });
   return out;
 }
 
@@ -465,6 +486,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
   }
 
   const enclave = isEnclaveMode({ enclave: opts.enclave }, env);
+  const isToon = opts.outputFormat === 'toon';
   let payload;
 
   const pref = getReportVerbosityPreference(env);
@@ -484,6 +506,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       reportVerbosity: resolvedVerbosity,
       standalone: opts.standalone,
       writeStore: opts.writeStore,
+      skipJsonBudget: isToon,
       env,
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
     });
@@ -493,6 +516,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       algorithms: opts.algorithms,
       enclave,
       standalone: opts.standalone,
+      skipJsonBudget: isToon,
       env,
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
     });
@@ -506,6 +530,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       standalone: opts.standalone,
       emitFlashmob: opts.emitFlashmob,
       host: opts.host || 'antigravity',
+      skipJsonBudget: isToon,
       ...(Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? { maxDurationMs: opts.timeoutMs } : {}),
       env,
     });
@@ -527,6 +552,7 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
     const wireRes = simulateWireBudget(absTarget, {
       enclave,
       standalone: opts.standalone,
+      skipJsonBudget: isToon,
       env,
       maxDurationMs: remMs,
     });
@@ -559,12 +585,13 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
       artifacts.handoffs = relJson && !relJson.startsWith('..') && !path.isAbsolute(relJson) ? relJson : 'crew-handoffs.json';
       artifacts.handoffsMd = relMd && !relMd.startsWith('..') && !path.isAbsolute(relMd) ? relMd : 'HANDOFFS.md';
     }
-    payload = fitHandoffBriefBudget({
+    const rawHandoffPayload = {
       ...bundle,
       mode: 'handoff',
       enclave,
       ...(Object.keys(artifacts).length > 0 ? { artifacts } : {}),
-    }, MAX_STDOUT_JSON_BYTES);
+    };
+    payload = isToon ? rawHandoffPayload : fitHandoffBriefBudget(rawHandoffPayload, MAX_STDOUT_JSON_BYTES);
   } else if (opts.command === 'verbosity') {
     const action = String(opts.subcommand || 'status').trim().toLowerCase();
     let res;
@@ -674,7 +701,11 @@ async function runCli(argv = process.argv.slice(2), env = process.env) {
 
   const exitCode = opts.command === 'kat' && payload && payload.summary && payload.summary.ok === false ? 1 : 0;
 
-  if (opts.json) {
+  if (opts.outputFormat === 'toon') {
+    return { exitCode, text: capToonPayload(payload, MAX_TOON_OUTPUT_BYTES - 1), payload };
+  }
+
+  if (opts.outputFormat === 'json') {
     return { exitCode, text: enforceCompactStdout(payload), payload };
   }
 
@@ -696,18 +727,19 @@ if (require.main === module) {
       process.exit(res.exitCode);
     })
     .catch((err) => {
-      if (wantJson) {
+      const code = (err && err.code) || 'CLI_ERROR';
+      if (wantJson && code !== 'CONFLICTING_OUTPUT_FORMAT' && code !== 'INVALID_OUTPUT_FORMAT') {
         process.stderr.write(enforceCompactStdout({
           persona: 'cipherpunk',
           wireEnvelope: '[CIPHERPUNK-CRYPTO]',
           ok: false,
           error: {
-            code: (err && err.code) || 'CLI_ERROR',
+            code,
             message: err && err.message ? err.message : String(err),
           },
         }) + '\n');
       } else {
-        process.stderr.write(`Error [${(err && err.code) || 'CLI_ERROR'}]: ${err && err.message ? err.message : String(err)}\n`);
+        process.stderr.write(`Error [${code}]: ${err && err.message ? err.message : String(err)}\n`);
       }
       process.exit(1);
     });
